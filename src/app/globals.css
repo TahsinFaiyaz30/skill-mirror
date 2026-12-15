@@ -27,7 +27,7 @@
   --surface: #f8f9f7;
   --surface-2: #e9ece7;
   --surface-3: #dfe2dc;
-  --border: #dadDd7;
+  --border: #daddd7;
   --border-strong: #c4c7c1;
   --foreground: var(--graphite);
   --soft: #393b3f;
@@ -2802,9 +2802,8 @@ details summary {
 }
 
 /*
- * Landing hero: the interview room. Copy on the left; on the right a candidate,
- * the AI interviewer and a hiring manager, cut out on a transparent background
- * so they sit on the page the same way in light and dark mode.
+ * Landing hero: copy on the left, the voice reflection on the right. The
+ * artwork takes its colours from --vr-* so it follows light and dark mode.
  */
 .lp-hero {
   --stage-gutter: calc((100vw - min(1200px, 100vw)) / 2);
@@ -2884,34 +2883,160 @@ details summary {
   color: var(--accent-text);
 }
 
-/* ---- The photo ---- */
+/* ---- The voice reflection ---- */
 .lp-stage {
-  --stage-w: min(65vw, 1060px);
+  --vr-voice: var(--graphite);
+  --vr-line: #9a6f00;
+  --vr-noted: var(--graphite);
+  --vr-ink: #1c1d20;
+  --vr-face-back: #b4b6b2;
+  --vr-face-mid: #e6e7e3;
+  --vr-face-front: #ffffff;
+  --vr-shade: rgb(28 29 32 / 0.16);
+  --vr-hair-back: #1c1d20;
+  --vr-hair-front: #4a4c53;
+  --vr-coat-back: #2b2d32;
+  --vr-coat-front: #5d616c;
+  --vr-lapel-back: #3b3e46;
+  --vr-lapel-front: #4a4e58;
+  --vr-shirt: #ffffff;
+  --vr-ear: #8d8f94;
+  --vr-lip: #8a6f5f;
+  --vr-edge: rgb(28 29 32 / 0.28);
+  container-type: inline-size;
   position: absolute;
-  inset-block: 0;
-  right: calc(var(--stage-gutter) * -1);
-  width: var(--stage-w);
-  height: calc(var(--stage-w) * 941 / 1672);
-  margin-block: auto;
+  top: 50%;
+  left: 512px;
+  width: min(740px, calc(100% - 504px + var(--stage-gutter)));
+  aspect-ratio: 880 / 704;
+  transform: translateY(-53%);
   pointer-events: none;
 }
-.lp-stage-photo {
-  display: block;
+/* The container steps down to 1024px here, which leaves room on the right. */
+@media (min-width: 1200px) and (max-width: 1279px) {
+  .lp-stage {
+    width: 580px;
+  }
+}
+html.dark .lp-stage {
+  --vr-voice: var(--cloud);
+  --vr-line: var(--sunshine);
+  --vr-noted: #fff6da;
+  --vr-ink: #2a2c31;
+  --vr-face-back: #a9abad;
+  --vr-face-mid: #e4e4df;
+  --vr-hair-back: #2b2d33;
+  --vr-hair-front: #54575f;
+  --vr-coat-back: #26282d;
+  --vr-coat-front: #5a5e69;
+  --vr-shirt: #fbfaf6;
+  --vr-edge: transparent;
+}
+.vr-art {
+  position: absolute;
+  inset: 0;
+  -webkit-mask-image: linear-gradient(#000 60%, transparent 84%);
+  mask-image: linear-gradient(#000 60%, transparent 84%);
+}
+.vr-art svg {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
 }
+.vr-side {
+  position: absolute;
+  top: 0;
+  font-size: clamp(12px, 2cqw, 14.5px);
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.vr-side.you {
+  right: 51.9%;
+  color: var(--foreground);
+}
+.vr-side.mirrored {
+  left: 52.3%;
+  color: var(--accent-text);
+}
+.vr-note {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: clamp(6px, 1.2cqw, 9px) clamp(10px, 2cqw, 15px);
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--background) 95%, transparent);
+  color: var(--muted);
+  font-size: clamp(11px, 1.75cqw, 12.5px);
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.vr-note b {
+  display: block;
+  color: var(--foreground);
+  font-size: clamp(12.5px, 2.15cqw, 15.5px);
+}
+.vr-note i {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: clamp(26px, 4.7cqw, 34px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--sunshine);
+  color: var(--graphite);
+}
+.vr-note.gaze {
+  top: 22.2%;
+  right: 9.2%;
+}
+.vr-note.fillers {
+  top: 36.1%;
+  right: 9.7%;
+}
+.vr-note.moment {
+  top: 59.4%;
+  right: 7%;
+}
+/* Drawn once, left to right, from the mouth to the reflection. Never loops. */
 @media (prefers-reduced-motion: no-preference) {
-  .lp-stage-photo {
-    animation: lp-fade 0.8s ease-out both;
+  .vr-art svg:first-child {
+    animation: vr-in 0.6s ease-out both;
+  }
+  .vr-drawn {
+    animation: vr-draw 1.5s 0.35s cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+  .vr-side {
+    animation: vr-in 0.5s 0.5s ease-out both;
+  }
+  .vr-note {
+    animation: vr-in 0.5s 1.35s ease-out both;
+  }
+  .vr-note.fillers {
+    animation-delay: 1.5s;
+  }
+  .vr-note.moment {
+    animation-delay: 1.65s;
   }
 }
-@keyframes lp-fade {
+@keyframes vr-in {
   from {
     opacity: 0;
   }
 }
+@keyframes vr-draw {
+  from {
+    clip-path: inset(0 58.3% 0 41.7%);
+  }
+  to {
+    clip-path: inset(0 0 0 41.7%);
+  }
+}
 
-/* ---- The three people, as a quiet legend under the photo ---- */
+/* ---- The three steps, as a quiet legend under the artwork ---- */
 .lp-roles {
   position: relative;
   z-index: 1;
@@ -2946,7 +3071,7 @@ details summary {
   line-height: 1.55;
 }
 
-/* ---- Tablet and phone: the copy, then a full-width photo ---- */
+/* ---- Tablet and phone: the copy, then the artwork ---- */
 @media (max-width: 1199px) {
   .lp-hero {
     padding-top: 48px;
@@ -2962,10 +3087,24 @@ details summary {
   .lp-stage {
     position: relative;
     inset: auto;
-    width: calc(100% + 48px);
-    height: auto;
-    aspect-ratio: 1672 / 941;
-    margin: 0 -24px 16px;
+    transform: none;
+    width: min(680px, 100%);
+    margin: 20px auto -60px;
+  }
+}
+@media (max-width: 720px) {
+  .lp-stage {
+    width: calc(100% + 32px);
+    margin: 20px -16px -32px;
+  }
+}
+/* Two notes fit beside a phone-sized face; three would touch. */
+@media (max-width: 480px) {
+  .vr-note.gaze {
+    display: none;
+  }
+  .vr-note.moment {
+    right: 3%;
   }
 }
 @media (max-width: 720px) {
@@ -3620,7 +3759,9 @@ html.dark .button.secondary:hover:not(:disabled),
   align-items: center;
   padding: 0 18px;
   color: var(--muted);
-  font: 600 15.5px/1 var(--font-ui), sans-serif;
+  font:
+    600 15.5px/1 var(--font-ui),
+    sans-serif;
   white-space: nowrap;
   text-decoration: none;
   transition: color 0.18s ease;
@@ -3657,7 +3798,9 @@ html.dark .button.secondary:hover:not(:disabled),
   border-radius: 999px;
   background: transparent;
   color: var(--foreground);
-  font: 600 15px/1 var(--font-ui), sans-serif;
+  font:
+    600 15px/1 var(--font-ui),
+    sans-serif;
   transition:
     background-color 0.18s ease,
     border-color 0.18s ease;
@@ -4484,7 +4627,12 @@ details.more[open] summary {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.6), transparent);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgb(255 255 255 / 0.6),
+    transparent
+  );
   transform: translateX(-100%);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -4623,7 +4771,9 @@ li[data-state="now"] .prep-dot::after {
 }
 .site-footer h3 {
   margin: 0;
-  font: 650 14px/1.3 var(--font-ui), sans-serif;
+  font:
+    650 14px/1.3 var(--font-ui),
+    sans-serif;
   letter-spacing: 0;
   color: var(--foreground);
 }
@@ -4925,7 +5075,9 @@ details.more-link summary:hover {
   border: 0;
   background: none;
   color: var(--muted);
-  font: 600 15px/1.4 var(--font-ui), sans-serif;
+  font:
+    600 15px/1.4 var(--font-ui),
+    sans-serif;
   text-decoration: underline;
   text-underline-offset: 4px;
   cursor: pointer;
@@ -5007,7 +5159,10 @@ details.more.flow-step {
 }
 .score-ring text {
   fill: var(--foreground);
-  font: 600 28px var(--font-display), var(--font-ui), sans-serif;
+  font:
+    600 28px var(--font-display),
+    var(--font-ui),
+    sans-serif;
 }
 .score-ring-track,
 .score-ring-fill {
@@ -5063,7 +5218,9 @@ details.more.flow-step {
   border: 0;
   background: none;
   color: var(--foreground);
-  font: 600 15.5px/1 var(--font-ui), sans-serif;
+  font:
+    600 15.5px/1 var(--font-ui),
+    sans-serif;
   cursor: pointer;
 }
 .calm-play > span {
@@ -5385,7 +5542,9 @@ label.field:focus-within {
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   color: var(--muted);
-  font: 600 12px/1.4 var(--font-ui), sans-serif;
+  font:
+    600 12px/1.4 var(--font-ui),
+    sans-serif;
   letter-spacing: 0;
   vertical-align: middle;
 }
@@ -5414,7 +5573,10 @@ label.field:focus-within {
   gap: 10px;
   padding-inline: 8px;
   color: var(--foreground);
-  font: 600 18px/1.2 var(--font-display), var(--font-ui), sans-serif;
+  font:
+    600 18px/1.2 var(--font-display),
+    var(--font-ui),
+    sans-serif;
   text-decoration: none;
 }
 .admin-brand:hover {
@@ -5428,7 +5590,9 @@ label.field:focus-within {
   align-items: center;
   gap: 4px;
   color: var(--orange-text);
-  font: 700 11.5px/1.4 var(--font-ui), sans-serif;
+  font:
+    700 11.5px/1.4 var(--font-ui),
+    sans-serif;
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
@@ -5480,7 +5644,9 @@ label.field:focus-within {
   border-radius: 10px;
   background: none;
   color: var(--muted);
-  font: 600 14.5px/1.3 var(--font-ui), sans-serif;
+  font:
+    600 14.5px/1.3 var(--font-ui),
+    sans-serif;
   text-align: left;
   text-decoration: none;
   cursor: pointer;
@@ -5723,7 +5889,9 @@ label.field:focus-within {
   border: 1px solid var(--border-strong);
   background: none;
   color: var(--foreground);
-  font: 500 13px/1.3 var(--font-ui), sans-serif;
+  font:
+    500 13px/1.3 var(--font-ui),
+    sans-serif;
   cursor: pointer;
 }
 .body-times button:hover {
@@ -5773,7 +5941,9 @@ label.field:focus-within {
   border: 1px solid var(--border-strong);
   background: none;
   color: var(--muted);
-  font: 600 14.5px/1 var(--font-ui), sans-serif;
+  font:
+    600 14.5px/1 var(--font-ui),
+    sans-serif;
   cursor: pointer;
 }
 .pill-tabs button:hover {
@@ -5917,13 +6087,17 @@ label.field:focus-within {
   border-radius: 6px;
   background: rgb(0 0 0 / 0.65);
   color: #ffffff;
-  font: 600 12px/1.4 var(--font-numbers), sans-serif;
+  font:
+    600 12px/1.4 var(--font-numbers),
+    sans-serif;
 }
 .tile-tag {
   display: inline-block;
   padding: 2px 9px;
   border-radius: 999px;
-  font: 700 11.5px/1.5 var(--font-ui), sans-serif;
+  font:
+    700 11.5px/1.5 var(--font-ui),
+    sans-serif;
 }
 .tile-media .tile-tag {
   position: absolute;

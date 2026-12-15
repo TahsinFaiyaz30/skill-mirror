@@ -1,5 +1,4 @@
 import Footer01 from "@/components/ui/footer-01";
-import Image from "next/image";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import {
@@ -22,6 +21,7 @@ import {
 } from "lucide-react";
 import { Reveal } from "@/components/common/reveal";
 import { LandingAuthGuard } from "@/components/landing/auth-guard";
+import { VoiceReflection } from "@/components/landing/voice-reflection";
 import { Brand } from "@/components/shell/brand";
 import { authenticatedHome, getUser } from "@/lib/auth/guards";
 
@@ -51,7 +51,7 @@ const steps = [
   [
     BriefcaseBusiness,
     "Set up the interview",
-    "Enter the role and company, choose the level and pick 10 or 20 minutes.",
+    "Enter the role and company, choose the level and pick a length from 2 to 20 minutes.",
   ],
   [
     FileText,
@@ -131,7 +131,7 @@ const faqs = [
   ],
   [
     "How long does an interview take?",
-    "You choose 10 or 20 minutes. The 20 minute interview adds time for your own questions at the end.",
+    "You choose 2 minutes, 3 minutes 30 seconds, 10 minutes or 20 minutes. The 20 minute interview adds time for your own questions at the end.",
   ],
   [
     "Who can see my practice report?",
@@ -143,7 +143,7 @@ const faqs = [
   ],
 ] as const;
 
-// The three people in the hero scene, read left to right.
+// What happens in an interview, read left to right under the hero artwork.
 const roles = [
   [
     "01 · You",
@@ -218,7 +218,7 @@ export default async function Landing() {
               <ul className="lp-chips">
                 <li>
                   <Clock size={15} aria-hidden="true" />
-                  10 or 20 minutes
+                  From 2 to 20 minutes
                 </li>
                 <li>
                   <Play size={15} aria-hidden="true" />
@@ -231,18 +231,7 @@ export default async function Landing() {
               </ul>
             </div>
 
-            {/* A candidate, the AI interviewer and a hiring manager. */}
-            <div className="lp-stage" aria-hidden="true">
-              <Image
-                className="lp-stage-photo"
-                src="/landing/interview-scene.webp"
-                alt=""
-                width={1672}
-                height={941}
-                sizes="(max-width: 1199px) 100vw, 65vw"
-                priority
-              />
-            </div>
+            <VoiceReflection />
           </div>
 
           <ol className="container lp-roles">
