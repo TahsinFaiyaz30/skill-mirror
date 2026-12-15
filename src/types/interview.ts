@@ -20,6 +20,7 @@ import type { MAX_ANSWER_MS } from "@/lib/config/constants";
 
 export const SESSION_KINDS = ["practice", "company", "preview"] as const;
 export const SESSION_STATUSES = [
+  "pending",
   "draft",
   "planning",
   "ready",
@@ -253,7 +254,22 @@ export type PlanSummary = {
 };
 export type VisionTier = "full" | "degraded" | "severe";
 export interface Calibration {
-  gaze: { yaw0: number; pitch0: number; h0: number; v0: number };
+  gaze: {
+    yaw0: number;
+    pitch0: number;
+    h0: number;
+    v0: number;
+    /** Personal blendshape gaze baseline captured during 3s calibration. */
+    blendshapeYaw0?: number;
+    blendshapePitch0?: number;
+    lookInLeft0?: number;
+    lookOutLeft0?: number;
+    lookInRight0?: number;
+    lookOutRight0?: number;
+    lookUp0?: number;
+    lookDown0?: number;
+    calibratedDurationMs?: number;
+  };
   posture: {
     neckRatio0: number;
     shoulderWidth0: number;
@@ -265,6 +281,94 @@ export interface Calibration {
   echoSafe: boolean;
   device: { userAgent: string; gpu: string; visionTier: VisionTier };
 }
+
+export type VisionDeductionType =
+  | "gaze_aversion"
+  | "poor_posture"
+  | "fidgeting"
+  | "face_missing"
+  | "multiple_faces";
+
+export type VisionDeduction = {
+  id: string;
+  type: VisionDeductionType;
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+  markImpact: number;
+  reason: string;
+  turnIdx?: number | null;
+  snapshotPath?: string | null;
+  snapshotUrl?: string | null;
+};
+
+export type IntegrityTelemetryEvent = {
+  type:
+    | "tab_switch"
+    | "window_blur"
+    | "window_focus"
+    | "paste"
+    | "visibility_hidden"
+    | "visibility_visible";
+  tMs: number;
+  durationMs?: number;
+  meta?: Record<string, unknown>;
+};
+
+export type TurnLatencyStat = {
+  turnIdx: number;
+  responseLatencyMs: number | null;
+  answerDurationMs: number;
+  wordCount: number;
+  wpm: number | null;
+  pauseVarianceMs?: number | null;
+  lexicalDensity?: number | null;
+};
+
+export type IntegrityTelemetry = {
+  tabSwitchTimestamps: number[];
+  focusLossCount: number;
+  totalHiddenMs: number;
+  pasteCount: number;
+  events: IntegrityTelemetryEvent[];
+  turnLatencies: TurnLatencyStat[];
+};
+
+export type IntegrityFlagCode =
+  | "tab_switches"
+  | "focus_loss"
+  | "paste_detected"
+  | "uniform_dead_air"
+  | "teleprompter_cadence"
+  | "multi_face"
+  | "face_missing";
+
+export type IntegrityFlag = {
+  code: IntegrityFlagCode;
+  severity: "low" | "medium" | "high";
+  title: string;
+  explanation: string;
+  timestampsMs: number[];
+  evidence?: Record<string, unknown>;
+};
+
+export type IntegritySummary = {
+  riskLevel: "clean" | "low" | "moderate" | "elevated";
+  score: number;
+  flags: IntegrityFlag[];
+  stats: {
+    tabSwitchCount: number;
+    focusLossCount: number;
+    pasteCount: number;
+    meanResponseLatencyMs: number | null;
+    latencyStdDevMs: number | null;
+    meanWpm: number | null;
+    meanLexicalDensity: number | null;
+  };
+  disclaimer: string;
+};
+
+export type AudioChunkStatus = "uploaded" | "failed" | "assembled";
 export type Consent = {
   recording: boolean;
   coachingOnly: boolean;

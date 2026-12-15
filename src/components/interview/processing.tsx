@@ -1,5 +1,6 @@
 "use client";
 import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Brand } from "@/components/shell/brand";
@@ -184,6 +185,13 @@ export function Processing({
         </div>
       )}
       <p className="inset muted">{tips[tip]}</p>
+      {!embedded && (
+        <div className="cluster">
+          <Link href="/dashboard" className="button ghost">
+            Return to Dashboard (we&apos;ll notify you when ready)
+          </Link>
+        </div>
+      )}
     </section>
   );
   if (embedded) return card;

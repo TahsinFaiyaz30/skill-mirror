@@ -22,6 +22,12 @@ const statusInfo: Record<
   Status,
   { label: string; tone: string; page: string | null; action: string }
 > = {
+  pending: {
+    label: "Pending",
+    tone: "",
+    page: "prepare",
+    action: "Continue",
+  },
   completed: {
     label: "Report ready",
     tone: "success",

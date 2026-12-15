@@ -125,6 +125,7 @@ export class VisionEngine {
       onTier: (tier: VisionTier) => void;
       setup?: boolean;
       onFaceCount?: (count: number, time: number) => void;
+      targetFps?: { face: number; pose: number; hand: number };
     },
   ) {
     this.tier = tier;
@@ -166,9 +167,14 @@ export class VisionEngine {
     const interval = this.tier === "full" ? 1 : 4 / 3;
     const ratio = this.video.videoWidth / this.video.videoHeight || 16 / 9;
     const { gaze, posture } = this.options.calibration();
-    const faceInterval = (1000 / FACE_FPS_TARGET) * interval;
-    const poseInterval = (1000 / POSE_FPS_TARGET) * interval;
-    const handInterval = (1000 / HAND_FPS_TARGET) * interval;
+    const fps = this.options.targetFps ?? {
+      face: FACE_FPS_TARGET,
+      pose: POSE_FPS_TARGET,
+      hand: HAND_FPS_TARGET,
+    };
+    const faceInterval = (1000 / fps.face) * interval;
+    const poseInterval = (1000 / fps.pose) * interval;
+    const handInterval = (1000 / fps.hand) * interval;
     if (now >= this.nextFace) {
       this.nextFace = nextSample(this.nextFace, now, faceInterval);
       const out = this.models.face.detectForVideo(this.video, now);

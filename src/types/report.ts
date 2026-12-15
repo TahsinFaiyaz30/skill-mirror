@@ -3,6 +3,7 @@ import type {
   Dimension,
   EndReason,
   EventCategory,
+  IntegritySummary,
   ItemKind,
   NonverbalPolicy,
   Phase,
@@ -12,6 +13,7 @@ import type {
   SessionKind,
   TurnScores,
   TurnTone,
+  VisionDeduction,
   VisionSummary,
   Weights,
 } from "./interview";
@@ -269,6 +271,10 @@ export interface ReportData {
   turns: ReportTurn[];
   stats: { vision: StatRow[]; voice: StatRow[] };
   integrity: Integrity | { badge: IntegrityBadge };
+  integritySummary?: IntegritySummary | null;
+  visionDeductions?: VisionDeduction[];
+  cohortPercentile?: number | null;
+  hiringSafeMode?: boolean;
   practicePlan: PracticeDrill[];
   summaryLists: NarrativeSummary;
   eligibility: { certificate: boolean; reasons: string[] };

@@ -427,8 +427,14 @@ export function OpeningWizard({
           seniority: initial.opening.seniority,
           department: initial.opening.department,
           jobDescription: initial.opening.jobDescription,
+          hiringSafeMode: Boolean(initial.opening.hiringSafeMode),
+          blindReviewEnabled: Boolean(initial.opening.blindReviewEnabled),
         }
-      : initialBasics,
+      : {
+          ...initialBasics,
+          hiringSafeMode: false,
+          blindReviewEnabled: false,
+        },
   );
   const [config, setConfig] = useState(() =>
     structuredClone(initial?.opening.config ?? defaultOpeningConfig),
@@ -722,6 +728,51 @@ export function OpeningWizard({
                 />
                 <small>{basics.jobDescription?.length ?? 0} / 6,000</small>
               </label>
+              <div className="inset stack-sm">
+                <strong>Compliance &amp; Fairness</strong>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={basics.hiringSafeMode}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      setBasics((prev) => ({
+                        ...prev,
+                        hiringSafeMode: enabled,
+                      }));
+                      if (enabled) {
+                        setConfig((prev) => ({
+                          ...prev,
+                          evaluation: {
+                            ...prev.evaluation,
+                            nonverbalPolicy: "off",
+                          },
+                        }));
+                      }
+                    }}
+                  />
+                  <span>
+                    Hiring-Safe Compliance Mode (excludes body-language &amp;
+                    tone scoring and re-normalizes rubric weights)
+                  </span>
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={basics.blindReviewEnabled}
+                    onChange={(e) =>
+                      setBasics((prev) => ({
+                        ...prev,
+                        blindReviewEnabled: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>
+                    Blind-Review Mode (masks candidate identity &amp; video
+                    until shortlisted/revealed)
+                  </span>
+                </label>
+              </div>
             </div>
           )}
           {step === 1 && (

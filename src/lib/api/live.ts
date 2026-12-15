@@ -55,6 +55,9 @@ import {
   transition,
   shouldScore,
 } from "@/lib/strategist/engine";
+import { buildScores } from "@/lib/strategist/scoring";
+import { updateTheta } from "@/lib/strategist/elo";
+import { applyStaircase, finishAtCap } from "@/lib/strategist/staircase";
 import type { Item, InterviewContext } from "@/lib/strategist/state";
 import { owner } from "./session";
 import { faceVisibility, integrityOnly } from "@/lib/vision/integrity";
@@ -126,6 +129,7 @@ const strategistInput = z.object({
     })
     .nullable(),
   elapsedMs: ms,
+  decoupled: z.boolean().optional(),
 });
 function itemRow(
   sessionId: string,
@@ -281,7 +285,9 @@ export const strategist = route(async (request, context: Params<"id">) => {
     (await context.params).id,
     owner,
   );
-  const input: StrategistInput = await body(request, strategistInput);
+  const parsedBody = await body(request, strategistInput);
+  const decoupled = Boolean(parsedBody.decoupled);
+  const input: StrategistInput = parsedBody;
   if (session.config.evaluation.nonverbalPolicy === "off" && input.metrics)
     input.metrics = {
       vision: faceVisibility(input.metrics.vision),
@@ -300,16 +306,20 @@ export const strategist = route(async (request, context: Params<"id">) => {
   }
   const interview = await interviewContext(session);
   try {
-    const evaluation = shouldScore(snapshot, session.config, input)
-      ? await evaluateAnswer(session, snapshot, input)
-      : undefined;
+    const needsScore = shouldScore(snapshot, session.config, input);
+    const evaluation =
+      needsScore && !decoupled
+        ? await evaluateAnswer(session, snapshot, input)
+        : undefined;
     const challenge =
       input.event === "presentation_interrupt" &&
       snapshot.llmCalls < session.config.maxStrategistCalls
         ? await interruptChallenge(session, input.transcript)
         : undefined;
+    const evaluatedTurnIdx = snapshot.turnIdx;
+    const evaluatedItem = snapshot.current;
     // A concurrent request may advance this turn while the provider is working.
-    return await database.transaction(async (tx) => {
+    const response = await database.transaction(async (tx) => {
       const [current] = await tx
         .select()
         .from(interviewSessions)
@@ -419,8 +429,95 @@ export const strategist = route(async (request, context: Params<"id">) => {
         .update(interviewSessions)
         .set({ lastActiveAt: new Date(), strategistState: next.state })
         .where(eq(interviewSessions.id, session.id));
-      return json({ directive });
+      return json({ directive, asyncScoring: decoupled && needsScore });
     });
+    if (decoupled && needsScore) {
+      // Run heavy Zod rubric evaluation + Elo/difficulty update asynchronously
+      // while the candidate answers the next question, feeding updated theta into the following turn.
+      void (async () => {
+        try {
+          const asyncEval = await evaluateAnswer(session, snapshot, input);
+          if (!asyncEval) return;
+          const scores = buildScores(
+            evaluatedItem.kind,
+            asyncEval.output,
+            asyncEval.source,
+            session.config.ai.strictness,
+            {
+              mockTotal: asyncEval.mockTotal,
+              interrupt: snapshot.presentation.stage === "interrupted",
+            },
+          );
+          await database.transaction(async (tx) => {
+            await tx
+              .update(turns)
+              .set({ scores, scoreTotal: scores.total })
+              .where(
+                and(
+                  eq(turns.sessionId, session.id),
+                  eq(turns.idx, evaluatedTurnIdx),
+                ),
+              );
+            const [latest] = await tx
+              .select({
+                status: interviewSessions.status,
+                strategistState: interviewSessions.strategistState,
+              })
+              .from(interviewSessions)
+              .where(eq(interviewSessions.id, session.id))
+              .for("update");
+            if (!latest?.strategistState || latest.status !== "in_progress")
+              return;
+            const nextState = structuredClone(latest.strategistState);
+            const hist = nextState.history.find(
+              (h) => h.turnIdx === evaluatedTurnIdx,
+            );
+            if (hist) {
+              hist.total = scores.total;
+              hist.outcome = scores.outcome;
+            }
+            if (
+              evaluatedItem.kind === "technical" &&
+              evaluatedItem.competencyKey &&
+              evaluatedItem.level != null &&
+              !scores.scoringFailed
+            ) {
+              const comp =
+                nextState.technical.comps[evaluatedItem.competencyKey];
+              if (comp) {
+                comp.theta = updateTheta(
+                  comp.theta,
+                  evaluatedItem.level,
+                  scores.total,
+                );
+                const parent = evaluatedItem.parentSource ?? evaluatedItem.source;
+                if (
+                  parent === "ai_plan" &&
+                  session.config.mode !== "scripted" &&
+                  evaluatedItem.followUpType !== "strong"
+                ) {
+                  let stepped = applyStaircase(
+                    comp,
+                    evaluatedItem.level,
+                    scores.outcome === "pass" ? "pass" : "fail",
+                  );
+                  stepped = finishAtCap(stepped, session.config.techMaxItems);
+                  nextState.technical.comps[evaluatedItem.competencyKey] =
+                    stepped;
+                }
+              }
+            }
+            await tx
+              .update(interviewSessions)
+              .set({ strategistState: nextState })
+              .where(eq(interviewSessions.id, session.id));
+          });
+        } catch {
+          /* Post-interview rescore recovers any failed async turn evaluation. */
+        }
+      })();
+    }
+    return response;
   } catch (error) {
     if (error instanceof ApiError) throw error;
     const directive = {

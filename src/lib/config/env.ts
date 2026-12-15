@@ -66,6 +66,12 @@ const serverSchema = z.object({
   RECORDING_RETENTION_DAYS: positive(30),
   GMAIL_USER: optional,
   GMAIL_APP_PASSWORD: optional,
+  RESEND_API_KEY: optional,
+  SENDGRID_API_KEY: optional,
+  EMAIL_FROM: optional,
+  INNGEST_EVENT_KEY: optional,
+  INNGEST_SIGNING_KEY: optional,
+  INNGEST_EVENT_API_URL: optionalURL,
   FEATURE_GITHUB: z.preprocess(
     blankAsUndefined,
     z
@@ -79,4 +85,85 @@ export function serverEnv() {
   if (typeof window !== "undefined")
     throw new Error("Server configuration is only available on the server.");
   return serverSchema.parse(process.env);
+}
+
+export type RuntimeEnvValidation = {
+  ok: boolean;
+  mode: "local_mock" | "production_or_hosted";
+  missing: string[];
+  warnings: string[];
+};
+
+/**
+ * Validates required runtime environment variables for hosted/production
+ * deployments so missing secrets or connection strings fail fast instead of
+ * surfacing opaque runtime errors. Local mock mode passes cleanly with zero keys.
+ */
+export function validateRuntimeEnv(options?: {
+  strict?: boolean;
+  env?: Record<string, string | undefined>;
+}): RuntimeEnvValidation {
+  const source = options?.env ?? process.env;
+  const aiMode = source.NEXT_PUBLIC_AI_MODE || "live";
+  const appUrl = source.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  let isLocalHost = false;
+  try {
+    isLocalHost = ["localhost", "127.0.0.1", "[::1]"].includes(
+      new URL(appUrl).hostname,
+    );
+  } catch {
+    isLocalHost = false;
+  }
+
+  const isLocalMock =
+    aiMode === "mock" &&
+    !source.NEXT_PUBLIC_SUPABASE_URL &&
+    !source.NEXT_PUBLIC_SUPABASE_ANON_KEY &&
+    isLocalHost;
+
+  if (isLocalMock) {
+    return {
+      ok: true,
+      mode: "local_mock",
+      missing: [],
+      warnings: [],
+    };
+  }
+
+  const missing: string[] = [];
+  const warnings: string[] = [];
+
+  if (!source.NEXT_PUBLIC_SUPABASE_URL) missing.push("NEXT_PUBLIC_SUPABASE_URL");
+  if (!source.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
+    missing.push("NEXT_PUBLIC_SUPABASE_ANON_KEY");
+  }
+  if (!source.SUPABASE_SERVICE_ROLE_KEY) {
+    missing.push("SUPABASE_SERVICE_ROLE_KEY");
+  }
+  if (!source.DATABASE_URL) missing.push("DATABASE_URL");
+  if (!source.CERT_SIGNING_SECRET) missing.push("CERT_SIGNING_SECRET");
+
+  if (aiMode !== "mock") {
+    const hasGemini = Boolean(source.GEMINI_API_KEY || source.GEMINI_API_KEYS);
+    const hasGroq = Boolean(source.GROQ_API_KEY || source.GROQ_API_KEYS);
+    if (!hasGemini) missing.push("GEMINI_API_KEY (or GEMINI_API_KEYS)");
+    if (!hasGroq) warnings.push("GROQ_API_KEY not set (Whisper/Groq failover disabled)");
+  }
+
+  if (!source.CRON_SECRET) {
+    warnings.push("CRON_SECRET not set (scheduled retention cron endpoint will reject requests)");
+  }
+
+  if (options?.strict && missing.length > 0) {
+    throw new Error(
+      `Missing required runtime environment variables: ${missing.join(", ")}`,
+    );
+  }
+
+  return {
+    ok: missing.length === 0,
+    mode: "production_or_hosted",
+    missing,
+    warnings,
+  };
 }

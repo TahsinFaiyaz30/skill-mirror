@@ -49,8 +49,8 @@ test("a hiring team imports must-ask questions, reviews two interviews and expor
   await page.getByRole("button", { name: "Preview interview" }).click();
   await page.getByRole("button", { name: "Start preview" }).click();
   await expect(
-    page.getByRole("heading", { name: "Your interview", exact: true }),
-  ).toBeVisible();
+    page.getByRole("link", { name: "Continue to setup" }),
+  ).toBeVisible({ timeout: 30_000 });
   const all = await (await page.request.get("/api/openings")).json();
   const opening = all.items.find(
     (item: { title: string }) => item.title === "Backend Engineer – Payments",
@@ -109,10 +109,10 @@ test("a hiring team imports must-ask questions, reviews two interviews and expor
       await candidate
         .getByRole("button", { name: "Start", exact: true })
         .click();
-      await uploadCv(candidate);
+      await uploadCv(candidate, true);
       await expect(
-        candidate.getByRole("heading", { name: "Your interview", exact: true }),
-      ).toBeVisible();
+        candidate.getByRole("link", { name: "Continue to setup" }),
+      ).toBeVisible({ timeout: 30_000 });
       const id = candidate.url().split("/").at(-2)!;
       await prepareAndStart(candidate);
       await expect(
@@ -196,4 +196,12 @@ test("a hiring team imports must-ask questions, reviews two interviews and expor
   expect([...bytes.subarray(0, 3)]).toEqual([239, 187, 191]);
   expect(bytes.toString("utf8")).toContain("'=Morgan Candidate");
   expect(bytes.toString("utf8")).toContain("advance");
+
+  const auditRes = await page.request.get(
+    "/api/openings/" + opening.id + "/compliance-audit",
+  );
+  expect(auditRes.status()).toBe(200);
+  const auditJson = await auditRes.json();
+  expect(auditJson.summary.totalCompleted).toBe(2);
+  expect(JSON.stringify(auditJson)).not.toContain("Morgan Candidate");
 });

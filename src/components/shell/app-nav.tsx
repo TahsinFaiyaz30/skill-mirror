@@ -43,12 +43,22 @@ type Item = { href: string; label: string; match: boolean };
 // start from the dashboard only, so there is no interview link here.
 function useItems(org: CompanyBrand | null): Item[] {
   const pathname = usePathname() ?? "";
+  const inHiringMode = pathname.startsWith("/hiring");
   const items: Item[] = [
     {
       href: "/dashboard",
       label: "Interview Studio",
       match: pathname === "/dashboard" || pathname.startsWith("/interview"),
     },
+    ...(inHiringMode
+      ? []
+      : [
+          {
+            href: "/mirror-lab",
+            label: "Mirror Lab",
+            match: pathname.startsWith("/mirror-lab"),
+          },
+        ]),
     {
       href: "/progress",
       label: "Progress",

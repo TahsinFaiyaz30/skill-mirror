@@ -535,7 +535,10 @@ export function SetupWizard({
         {step === 4 && (
           <>
             <div className="orb mx-auto size-[120px]" />
-            <p className="center">Look at the orb</p>
+            <p className="center">
+              Look directly at your camera lens for 3 seconds to calibrate your
+              personal eye-contact baseline.
+            </p>
             <progress value={progress} max={3000} />
           </>
         )}

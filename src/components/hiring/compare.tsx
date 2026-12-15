@@ -41,6 +41,9 @@ export function CompareGrid({ ids }: { ids: string }) {
             <div className="cluster">
               <span className="badge primary">{item.recommendation}</span>
               <span className="mono text-2xl">{item.weightedScore}</span>
+              {item.cohortPercentile != null && (
+                <span className="badge">{item.cohortPercentile}th pct</span>
+              )}
             </div>
             <dl className="stack-sm">
               {WEIGHT_KEYS.map((key) => (

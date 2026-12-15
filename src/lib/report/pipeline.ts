@@ -8,11 +8,13 @@ import {
 import { correctedCertificate } from "@/lib/cert/issue";
 import type { Database } from "@/lib/db";
 import {
+  audioChunks,
   candidateCvs,
   certificates,
   competencyResults,
   events,
   interviewSessions,
+  openings,
   profiles,
   reports,
   softSkillResults,
@@ -21,10 +23,15 @@ import {
   type SessionRow,
   type TurnRow,
 } from "@/lib/db/schema";
+import { authIdentity } from "@/lib/db/authSchema";
 import { readObject, putObject, exists } from "@/lib/supabase/storage";
 import { evaluateAnswer } from "@/lib/ai/evaluate";
-import { attachment, geminiJSON } from "@/lib/ai/gemini";
+import { attachment, geminiJSON, transcribeGemini } from "@/lib/ai/gemini";
 import { whisper } from "@/lib/ai/groq";
+import { cohortPercentileForSession } from "@/lib/hiring/cohort";
+import { analyzeInterviewIntegrity } from "@/lib/integrity/engine";
+import { sendReportReadyEmail } from "@/lib/notifications/email";
+import { dispatchOpeningWebhooks } from "@/lib/webhooks/dispatch";
 import { p7 } from "@/lib/ai/prompts/p7_tone";
 import { p8 } from "@/lib/ai/prompts/p8_narrative";
 import { narrativeSchema, toneSchema } from "@/lib/ai/schemas";
@@ -122,8 +129,21 @@ export async function processInterview(
   }
   await database
     .update(interviewSessions)
-    .set({ status: "processing", error: null })
+    .set({
+      status: "processing",
+      error: null,
+      processingError: null,
+      processingStartedAt: original.processingStartedAt ?? heartbeat,
+    })
     .where(sw);
+  let hiringSafeMode = false;
+  if (original.openingId) {
+    const [opening] = await database
+      .select({ hiringSafeMode: openings.hiringSafeMode })
+      .from(openings)
+      .where(eq(openings.id, original.openingId));
+    hiringSafeMode = Boolean(opening?.hiringSafeMode);
+  }
   const checkpoint = claimed.stepsDone.find((step) =>
     step.startsWith(RESCORE_CHECKPOINT_PREFIX),
   );
@@ -161,7 +181,14 @@ export async function processInterview(
     database.select().from(events).where(ew).orderBy(asc(events.startMs));
   const loadSession = async () =>
     (await database.select().from(interviewSessions).where(sw))[0];
-  const off = original.config.evaluation.nonverbalPolicy === "off";
+  const off =
+    original.config.evaluation.nonverbalPolicy === "off" || hiringSafeMode;
+  const loadAudioChunkRows = () =>
+    database
+      .select()
+      .from(audioChunks)
+      .where(eq(audioChunks.sessionId, id))
+      .orderBy(asc(audioChunks.chunkIndex));
   const captures = captureFiles(original.media);
   const microphones = captures.flatMap((part) =>
     part.micAudio ? [part.micAudio] : [],
@@ -236,8 +263,20 @@ export async function processInterview(
         zero?.answerStartMs ?? null,
         zero?.answerEndMs ?? null,
       );
-    return buildReport(
-      s,
+    const effectiveSession = hiringSafeMode
+      ? {
+          ...s,
+          config: {
+            ...s.config,
+            evaluation: {
+              ...s.config.evaluation,
+              nonverbalPolicy: "off" as const,
+            },
+          },
+        }
+      : s;
+    const built = buildReport(
+      effectiveSession,
       turnRows,
       baseline,
       timeline,
@@ -245,7 +284,38 @@ export async function processInterview(
       eventRows,
       track,
       segments,
+      { hiringSafeMode },
     );
+    if (hiringSafeMode) {
+      built.report.hiringSafeMode = true;
+    }
+    if (s.visionDeductions?.length) {
+      built.report.visionDeductions = s.visionDeductions;
+    }
+    const integritySummary = analyzeInterviewIntegrity({
+      kind: s.kind,
+      telemetry: s.integrityTelemetry,
+      events: eventRows,
+      turns: turnRows.map((t) => ({
+        turnIdx: t.idx,
+        itemKind: t.itemKind,
+        askEndMs: t.askEndMs,
+        answerStartMs: t.answerStartMs,
+        answerEndMs: t.answerEndMs,
+        transcript: t.answerTranscriptFinal ?? t.answerTranscriptLive ?? "",
+        wpm: t.finalMetrics?.voice?.wpm ?? t.liveMetrics?.voice?.liveWpm ?? null,
+        responseLatencyMs:
+          t.finalMetrics?.voice?.responseLatencyMs ??
+          t.liveMetrics?.voice?.responseLatencyMs ??
+          null,
+        longPauseCount:
+          t.finalMetrics?.voice?.longPauses.count ??
+          t.liveMetrics?.voice?.longPauseCount ??
+          0,
+      })),
+    });
+    built.report.integritySummary = integritySummary;
+    return built;
   }
   const steps: Record<ProcessingStep, () => Promise<void | "pause">> = {
     verify_media: async () => {
@@ -256,6 +326,29 @@ export async function processInterview(
         file
           ? exists(bucket, file.path).catch(() => false)
           : Promise.resolve(false);
+      const uploadedChunks = await loadAudioChunkRows();
+      const verifiedChunks = await Promise.all(
+        uploadedChunks.map(async (chunk) => ({
+          chunk,
+          ok: await check({ path: chunk.storagePath }, "recordings"),
+        })),
+      );
+      if (verifiedChunks.some((item) => item.ok)) {
+        await database
+          .update(audioChunks)
+          .set({ status: "assembled" })
+          .where(
+            and(
+              eq(audioChunks.sessionId, id),
+              inArray(
+                audioChunks.id,
+                verifiedChunks
+                  .filter((item) => item.ok)
+                  .map((item) => item.chunk.id),
+              ),
+            ),
+          );
+      }
       const [hasMic, hasTimeline, hasPitch, hasLandmarks, ...segments] =
         await Promise.all([
           ...(["micAudio", "timeline", "pitch", "landmarks"] as const).map(
@@ -275,13 +368,15 @@ export async function processInterview(
             check(segment, "recordings"),
           ),
         ]);
+      const hasAnyAudio = hasMic || verifiedChunks.some((item) => item.ok);
       if (
-        !hasMic ||
+        !hasAnyAudio ||
         (!off && (!hasTimeline || !hasPitch || !hasLandmarks)) ||
         segments.some((ok) => !ok)
       ) {
         console.info("SkillMirror report has incomplete media", {
-          hasMic,
+          hasMic: hasAnyAudio,
+          audioChunks: verifiedChunks.filter((item) => item.ok).length,
           hasTimeline,
           hasPitch,
           hasLandmarks,
@@ -291,7 +386,7 @@ export async function processInterview(
     },
     transcribe: async () => {
       if (original.aiMode === "mock" || (await loadTrack())) return;
-      const [timeline, cv] = await Promise.all([
+      const [timeline, cv, uploadedChunks] = await Promise.all([
         rawTimeline(),
         original.cvId
           ? database
@@ -299,19 +394,39 @@ export async function processInterview(
               .from(candidateCvs)
               .where(eq(candidateCvs.id, original.cvId))
           : [],
+        loadAudioChunkRows(),
       ]);
       const chunks: ReturnType<typeof splitMicrophoneWebm> = [];
-      for (const part of microphones) {
-        const mic = await fileBytes(part, "recordings");
-        if (!mic) continue;
-        try {
-          for (const chunk of splitMicrophoneWebm(mic))
-            chunks.push({
-              ...chunk,
-              offsetMs: part.startOffsetMs + chunk.offsetMs,
-            });
-        } catch {
-          /* Other captures can still be transcribed. */
+      if (uploadedChunks.length) {
+        for (const row of uploadedChunks) {
+          if (row.status === "failed") continue;
+          const bytes = await fileBytes({ path: row.storagePath }, "recordings");
+          if (!bytes) continue;
+          try {
+            for (const sub of splitMicrophoneWebm(bytes)) {
+              chunks.push({
+                ...sub,
+                offsetMs: row.startMs + sub.offsetMs,
+              });
+            }
+          } catch {
+            chunks.push({ bytes, offsetMs: row.startMs });
+          }
+        }
+      }
+      if (!chunks.length) {
+        for (const part of microphones) {
+          const mic = await fileBytes(part, "recordings");
+          if (!mic) continue;
+          try {
+            for (const chunk of splitMicrophoneWebm(mic))
+              chunks.push({
+                ...chunk,
+                offsetMs: part.startOffsetMs + chunk.offsetMs,
+              });
+          } catch {
+            /* Other captures can still be transcribed. */
+          }
         }
       }
       if (!chunks.length) return;
@@ -327,23 +442,48 @@ export async function processInterview(
         try {
           const collected: WordTrack = { words: [], segments: [] };
           for (const chunk of chunks) {
-            const response = (await whisper(
-              chunk.bytes,
-              "mic.webm",
-              hint,
-              true,
-            )) as Awaited<ReturnType<typeof whisper>> & {
-              words?: Parameters<typeof whisperTimestamps>[0];
-              segments?: Parameters<typeof whisperTimestamps>[1];
-            };
-            const aligned = whisperTimestamps(
-              response.words ?? [],
-              response.segments ?? [],
-              chunk.offsetMs,
-              timeline,
-            );
-            collected.words.push(...aligned.words);
-            collected.segments.push(...aligned.segments);
+            try {
+              const response = (await whisper(
+                chunk.bytes,
+                "mic.webm",
+                hint,
+                true,
+              )) as Awaited<ReturnType<typeof whisper>> & {
+                words?: Parameters<typeof whisperTimestamps>[0];
+                segments?: Parameters<typeof whisperTimestamps>[1];
+              };
+              const aligned = whisperTimestamps(
+                response.words ?? [],
+                response.segments ?? [],
+                chunk.offsetMs,
+                timeline,
+              );
+              collected.words.push(...aligned.words);
+              collected.segments.push(...aligned.segments);
+            } catch {
+              const fallback = await transcribeGemini(
+                chunk.bytes,
+                "audio/webm",
+                20_000,
+              );
+              const tokens = fallback.text.split(/\s+/).filter(Boolean);
+              if (tokens.length) {
+                const startMs = chunk.offsetMs;
+                const stepMs = 350;
+                for (let k = 0; k < tokens.length; k++) {
+                  collected.words.push({
+                    w: tokens[k],
+                    s: startMs + k * stepMs,
+                    e: startMs + (k + 1) * stepMs,
+                  });
+                }
+                collected.segments.push({
+                  text: fallback.text,
+                  s: startMs,
+                  e: startMs + tokens.length * stepMs,
+                });
+              }
+            }
           }
           track = collected;
           break;
@@ -720,7 +860,15 @@ export async function processInterview(
         }
       });
       const { report } = await scoreData();
-      await database.update(reports).set({ data: report }).where(rw);
+      await database.transaction(async (tx) => {
+        await tx.update(reports).set({ data: report }).where(rw);
+        if (report.integritySummary) {
+          await tx
+            .update(interviewSessions)
+            .set({ integrityFlags: report.integritySummary })
+            .where(sw);
+        }
+      });
     },
     narrate: async () => {
       const [{ report, candidates }, turnRows] = await Promise.all([
@@ -768,6 +916,23 @@ export async function processInterview(
       done.push(key);
       const next = new Date();
       if (key === "finalize") {
+        let finalizedReport: ReportData | null = null;
+        const cohortPercentile =
+          original.kind === "company" && original.openingId
+            ? await (async () => {
+                const [saved] = await database
+                  .select({ data: reports.data })
+                  .from(reports)
+                  .where(rw);
+                if (!saved?.data) return null;
+                return cohortPercentileForSession(
+                  database,
+                  original.openingId!,
+                  id,
+                  saved.data.headline.overallScore,
+                );
+              })()
+            : null;
         await database.transaction(async (tx) => {
           const [saved] = await tx
             .select()
@@ -775,7 +940,11 @@ export async function processInterview(
             .where(and(rw, eq(reports.updatedAt, heartbeat)))
             .for("update");
           if (!saved?.data) throw new Error("Missing report data");
-          const data = saved.data;
+          const data: ReportData = {
+            ...saved.data,
+            ...(cohortPercentile !== null ? { cohortPercentile } : {}),
+          };
+          finalizedReport = data;
           await tx
             .update(reports)
             .set({
@@ -783,9 +952,11 @@ export async function processInterview(
               stepsDone: [...done],
               progress,
               step: key,
+              data,
               updatedAt: next,
               completedAt: next,
               overallScore: data.headline.overallScore,
+              cohortPercentile,
               verdict: data.headline.verdict ?? data.headline.recommendation,
             })
             .where(rw);
@@ -850,9 +1021,55 @@ export async function processInterview(
           }
           await tx
             .update(interviewSessions)
-            .set({ status: "completed", error: null })
+            .set({
+              status: "completed",
+              error: null,
+              processingError: null,
+              completedAt: next,
+            })
             .where(sw);
         });
+        if (finalizedReport) {
+          const completedReport = finalizedReport as ReportData;
+          void (async () => {
+            try {
+              const [recipient] = await database
+                .select({
+                  email: authIdentity.email,
+                  fullName: profiles.fullName,
+                })
+                .from(authIdentity)
+                .leftJoin(profiles, eq(profiles.id, authIdentity.id))
+                .where(eq(authIdentity.id, original.userId));
+              if (recipient?.email) {
+                await sendReportReadyEmail({
+                  to: recipient.email,
+                  recipientName: recipient.fullName ?? "",
+                  sessionId: id,
+                  roleTitle: original.roleTitle,
+                  company: original.company,
+                  overallScore: completedReport.headline.overallScore,
+                  verdict:
+                    completedReport.headline.verdict ??
+                    completedReport.headline.recommendation,
+                  isCompanyCandidate: original.kind === "company",
+                  aiMode: original.aiMode,
+                });
+              }
+            } catch {
+              /* Notification failure must never block completed reports. */
+            }
+            try {
+              await dispatchOpeningWebhooks(
+                database,
+                original,
+                completedReport,
+              );
+            } catch {
+              /* Webhook failure is logged in webhook_deliveries and never blocks reports. */
+            }
+          })();
+        }
       } else
         await database
           .update(reports)
@@ -881,7 +1098,7 @@ export async function processInterview(
       if (updated)
         await tx
           .update(interviewSessions)
-          .set({ status: "failed", error: message })
+          .set({ status: "failed", error: message, processingError: message })
           .where(sw);
     });
     const [current] = await database.select().from(reports).where(rw);

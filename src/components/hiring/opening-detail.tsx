@@ -44,9 +44,14 @@ type CandidateList = {
   items: (CandidateRow & { reportReady: boolean })[];
   previews: PreviewRow[];
   superseded: PreviewRow[];
+  openingFlags?: {
+    hiringSafeMode: boolean;
+    blindReviewEnabled: boolean;
+  };
 };
 
 export function CandidatesTable({ id }: { id: string }) {
+  const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["candidates", id],
     queryFn: () =>
@@ -56,7 +61,27 @@ export function CandidatesTable({ id }: { id: string }) {
   const [recommendation, setRecommendation] = useState("");
   const [decision, setDecision] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
+  const [togglingBlind, setTogglingBlind] = useState(false);
   const data = query.data;
+  const blindEnabled = Boolean(data?.openingFlags?.blindReviewEnabled);
+  const toggleBlindReview = async () => {
+    setTogglingBlind(true);
+    try {
+      await send("/api/openings/" + id, "PATCH", {
+        blindReviewEnabled: !blindEnabled,
+      });
+      toast.success(
+        !blindEnabled
+          ? "Blind-Review Mode enabled — candidate identities masked."
+          : "Blind-Review Mode disabled.",
+      );
+      await queryClient.invalidateQueries({ queryKey: ["candidates", id] });
+    } catch (error) {
+      showError(error);
+    } finally {
+      setTogglingBlind(false);
+    }
+  };
   const filtered = (data?.items ?? []).filter(
     (item) =>
       (!status || item.status === status) &&
@@ -68,6 +93,15 @@ export function CandidatesTable({ id }: { id: string }) {
       <div className="cluster between">
         <h2>Candidates</h2>
         <div className="cluster">
+          <button
+            type="button"
+            className={"button " + (blindEnabled ? "" : "secondary")}
+            disabled={togglingBlind}
+            aria-pressed={blindEnabled}
+            onClick={() => void toggleBlindReview()}
+          >
+            {blindEnabled ? "Blind-Review: ON" : "Blind-Review: OFF"}
+          </button>
           {selected.length >= 2 && (
             <Link
               className="button"
@@ -76,6 +110,14 @@ export function CandidatesTable({ id }: { id: string }) {
               Compare ({selected.length})
             </Link>
           )}
+          <a
+            className="button secondary"
+            href={"/api/openings/" + id + "/compliance-audit"}
+            download
+          >
+            <Download size={16} />
+            Compliance Audit JSON
+          </a>
           <a
             className="button secondary"
             href={"/api/openings/" + id + "/export.csv"}
@@ -160,6 +202,7 @@ export function CandidatesTable({ id }: { id: string }) {
                   "Status",
                   "Completed",
                   "Weighted score",
+                  "Percentile",
                   "Recommendation",
                   "Ceiling / θ",
                   "Maturity",
@@ -218,6 +261,11 @@ export function CandidatesTable({ id }: { id: string }) {
                     </td>
                     <td>{date(item.completedAt)}</td>
                     <td className="mono">{item.weightedScore ?? "—"}</td>
+                    <td className="mono">
+                      {item.cohortPercentile != null
+                        ? `${item.cohortPercentile}%`
+                        : "—"}
+                    </td>
                     <td>
                       {item.recommendation && (
                         <span className="badge primary">
@@ -548,8 +596,42 @@ function Invitations({ id }: { id: string }) {
 }
 export function OpeningDetail({ data }: { data: Detail }) {
   const router = useRouter(),
+    queryClient = useQueryClient(),
     opening = data.opening;
   const [status, setStatus] = useState(opening.status);
+  const [hiringSafeMode, setHiringSafeMode] = useState(
+    Boolean(opening.hiringSafeMode),
+  );
+  const [blindReviewEnabled, setBlindReviewEnabled] = useState(
+    Boolean(opening.blindReviewEnabled),
+  );
+  const [webhookUrl, setWebhookUrl] = useState(opening.webhookUrl ?? "");
+  const [webhookSecret, setWebhookSecret] = useState("");
+  const [savingGovernance, setSavingGovernance] = useState(false);
+  const saveGovernance = async (patch: {
+    hiringSafeMode?: boolean;
+    blindReviewEnabled?: boolean;
+    webhookUrl?: string | null;
+    webhookSecret?: string | null;
+  }) => {
+    setSavingGovernance(true);
+    try {
+      await send("/api/openings/" + opening.id, "PATCH", patch);
+      if (patch.hiringSafeMode !== undefined)
+        setHiringSafeMode(patch.hiringSafeMode);
+      if (patch.blindReviewEnabled !== undefined)
+        setBlindReviewEnabled(patch.blindReviewEnabled);
+      toast.success("Opening compliance & integration settings updated.");
+      await queryClient.invalidateQueries({
+        queryKey: ["candidates", opening.id],
+      });
+      router.refresh();
+    } catch (error) {
+      showError(error);
+    } finally {
+      setSavingGovernance(false);
+    }
+  };
   const statusAction = async (action: "publish" | "close") => {
     try {
       await send("/api/openings/" + opening.id + "/" + action, "POST");
@@ -610,6 +692,94 @@ export function OpeningDetail({ data }: { data: Detail }) {
               questions={data.questions.length}
               validation={data.validation}
             />
+            <div className="inset stack">
+              <h3>Compliance &amp; Fairness Controls</h3>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={hiringSafeMode}
+                  disabled={savingGovernance}
+                  onChange={(e) =>
+                    void saveGovernance({ hiringSafeMode: e.target.checked })
+                  }
+                />
+                <span>
+                  <strong>Hiring-Safe Compliance Mode</strong> — excludes
+                  emotion, body-language, and vocal tone metrics from final
+                  scores and re-normalizes weights across rubric content
+                  dimensions.
+                </span>
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={blindReviewEnabled}
+                  disabled={savingGovernance}
+                  onChange={(e) =>
+                    void saveGovernance({
+                      blindReviewEnabled: e.target.checked,
+                    })
+                  }
+                />
+                <span>
+                  <strong>Blind-Review Mode</strong> — masks candidate names,
+                  emails, thumbnails, and video playback until a recruiter
+                  clicks &ldquo;Shortlist / Reveal&rdquo;.
+                </span>
+              </label>
+              <div className="stack-sm">
+                <h4>ATS Webhook Integration</h4>
+                <div className="grid-2">
+                  <label className="field">
+                    Webhook endpoint URL
+                    <input
+                      type="url"
+                      placeholder="https://hooks.example.com/skillmirror"
+                      value={webhookUrl}
+                      onChange={(e) => setWebhookUrl(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    HMAC signing secret
+                    <input
+                      type="password"
+                      placeholder={
+                        opening.webhookConfigured
+                          ? "Configured (enter new secret to rotate)"
+                          : "Enter at least 8 characters"
+                      }
+                      value={webhookSecret}
+                      onChange={(e) => setWebhookSecret(e.target.value)}
+                    />
+                  </label>
+                </div>
+                <div className="cluster">
+                  <button
+                    type="button"
+                    className="button secondary"
+                    disabled={savingGovernance}
+                    onClick={() =>
+                      void saveGovernance({
+                        webhookUrl: webhookUrl.trim() || null,
+                        ...(webhookSecret.trim()
+                          ? { webhookSecret: webhookSecret.trim() }
+                          : {}),
+                      })
+                    }
+                  >
+                    Save webhook settings
+                  </button>
+                  <a
+                    className="button ghost"
+                    href={"/api/openings/" + opening.id + "/compliance-audit"}
+                    download
+                  >
+                    <Download size={15} />
+                    Download Compliance Audit JSON
+                  </a>
+                </div>
+              </div>
+            </div>
             <div className="cluster">
               {opening.locked ? (
                 <DuplicateButton id={opening.id} label="Duplicate to edit" />

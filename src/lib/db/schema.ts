@@ -29,9 +29,12 @@ import {
   INVITE_STATUSES,
 } from "@/types/interview";
 import type {
+  AudioChunkStatus,
   Baseline,
   Calibration,
   Consent,
+  IntegritySummary,
+  IntegrityTelemetry,
   InterviewConfig,
   InterviewPlan,
   ItemKind,
@@ -42,6 +45,7 @@ import type {
   TurnScores,
   TurnTone,
   AnswerStatus,
+  VisionDeduction,
 } from "@/types/interview";
 import type { StrategistState } from "@/lib/strategist/state";
 import type {
@@ -156,6 +160,10 @@ export const openings = pgTable(
     status: openingStatus().default("draft").notNull(),
     config: jsonb().$type<OpeningConfig>().notNull(),
     locked: boolean().default(false).notNull(),
+    hiringSafeMode: boolean("hiring_safe_mode").default(false).notNull(),
+    blindReviewEnabled: boolean("blind_review_enabled").default(false).notNull(),
+    webhookUrl: text("webhook_url"),
+    webhookSecret: text("webhook_secret"),
     createdBy: uuid("created_by").references(() => profiles.id, {
       onDelete: "set null",
     }),
@@ -163,7 +171,10 @@ export const openings = pgTable(
     updatedAt: updatedAt(),
     publishedAt: timestampAt("published_at"),
   },
-  (t) => [index("openings_org_idx").on(t.orgId)],
+  (t) => [
+    index("openings_org_idx").on(t.orgId),
+    index("openings_org_updated_idx").on(t.orgId, t.updatedAt.desc()),
+  ],
 ).enableRLS();
 export const openingQuestions = pgTable(
   "opening_questions",
@@ -254,6 +265,15 @@ export const interviewSessions = pgTable(
     media: jsonb().$type<SessionMedia>().default({}).notNull(),
     consent: jsonb().$type<Consent>(),
     error: text(),
+    processingError: text("processing_error"),
+    processingStartedAt: timestampAt("processing_started_at"),
+    completedAt: timestampAt("completed_at"),
+    integrityTelemetry: jsonb("integrity_telemetry").$type<IntegrityTelemetry>(),
+    integrityFlags: jsonb("integrity_flags").$type<IntegritySummary>(),
+    visionDeductions: jsonb("vision_deductions")
+      .$type<VisionDeduction[]>()
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
     createdAt: createdAt(),
   },
   (t) => [
@@ -261,6 +281,13 @@ export const interviewSessions = pgTable(
       t.userId,
       t.createdAt.desc(),
     ),
+    index("interview_sessions_opening_kind_status_idx").on(
+      t.openingId,
+      t.kind,
+      t.status,
+    ),
+    index("interview_sessions_org_created_idx").on(t.orgId, t.createdAt.desc()),
+    index("interview_sessions_status_active_idx").on(t.status, t.lastActiveAt),
     foreignKey({
       columns: [t.invitationId],
       foreignColumns: [invitations.id],
@@ -310,26 +337,39 @@ export const invitations = pgTable(
   },
   (t) => [
     index("invitations_status_idx").on(t.openingId, t.status),
+    index("invitations_org_created_idx").on(t.orgId, t.createdAt.desc()),
+    index("invitations_candidate_created_idx").on(
+      t.candidateUserId,
+      t.createdAt.desc(),
+    ),
     uniqueIndex("invitations_active_email_idx")
       .on(t.openingId, t.email)
       .where(sql`${t.status} in ('pending', 'accepted', 'started')`),
   ],
 ).enableRLS();
-export const candidateReviews = pgTable("candidate_reviews", {
-  sessionId: uuid("session_id")
-    .primaryKey()
-    .references(() => interviewSessions.id, { onDelete: "cascade" }),
-  orgId: uuid("org_id")
-    .notNull()
-    .references(() => organizations.id, { onDelete: "cascade" }),
-  reviewerId: uuid("reviewer_id").references(() => profiles.id, {
-    onDelete: "set null",
-  }),
-  decision: reviewDecision(),
-  rating: integer(),
-  notes: text().default("").notNull(),
-  updatedAt: updatedAt(),
-}).enableRLS();
+export const candidateReviews = pgTable(
+  "candidate_reviews",
+  {
+    sessionId: uuid("session_id")
+      .primaryKey()
+      .references(() => interviewSessions.id, { onDelete: "cascade" }),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    reviewerId: uuid("reviewer_id").references(() => profiles.id, {
+      onDelete: "set null",
+    }),
+    decision: reviewDecision(),
+    rating: integer(),
+    notes: text().default("").notNull(),
+    blindRevealedAt: timestampAt("blind_revealed_at"),
+    blindRevealedBy: uuid("blind_revealed_by").references(() => profiles.id, {
+      onDelete: "set null",
+    }),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("candidate_reviews_org_idx").on(t.orgId)],
+).enableRLS();
 const forSession = () =>
   uuid("session_id")
     .notNull()
@@ -402,23 +442,104 @@ export const events = pgTable(
   },
   (t) => [index("events_start_idx").on(t.sessionId, t.startMs)],
 ).enableRLS();
-export const reports = pgTable("reports", {
-  sessionId: forSession().primaryKey(),
-  status: reportStatus().notNull(),
-  progress: integer().default(0).notNull(),
-  step: text().default("verify_media").notNull(),
-  stepsDone: text("steps_done")
-    .array()
-    .default(sql`'{}'::text[]`)
-    .notNull(),
-  overallScore: integer("overall_score"),
-  verdict: text(),
-  data: jsonb().$type<ReportData>(),
-  error: text(),
-  createdAt: createdAt(),
-  updatedAt: updatedAt(),
-  completedAt: timestampAt("completed_at"),
-}).enableRLS();
+export const reports = pgTable(
+  "reports",
+  {
+    sessionId: forSession().primaryKey(),
+    status: reportStatus().notNull(),
+    progress: integer().default(0).notNull(),
+    step: text().default("verify_media").notNull(),
+    stepsDone: text("steps_done")
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
+    overallScore: integer("overall_score"),
+    cohortPercentile: real("cohort_percentile"),
+    verdict: text(),
+    data: jsonb().$type<ReportData>(),
+    error: text(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    completedAt: timestampAt("completed_at"),
+  },
+  (t) => [index("reports_status_completed_idx").on(t.status, t.completedAt.desc())],
+).enableRLS();
+
+export const audioChunks = pgTable(
+  "audio_chunks",
+  {
+    id: id(),
+    sessionId: forSession(),
+    chunkIndex: integer("chunk_index").notNull(),
+    storagePath: text("storage_path").notNull(),
+    startMs: integer("start_ms").default(0).notNull(),
+    endMs: integer("end_ms").default(0).notNull(),
+    durationMs: integer("duration_ms").default(0).notNull(),
+    bytes: integer().default(0).notNull(),
+    turnIdx: integer("turn_idx"),
+    status: text().$type<AudioChunkStatus>().default("uploaded").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("audio_chunks_session_chunk_idx").on(t.sessionId, t.chunkIndex),
+    index("audio_chunks_session_idx").on(t.sessionId),
+  ],
+).enableRLS();
+
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    id: id(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    openingId: uuid("opening_id").references(() => openings.id, {
+      onDelete: "set null",
+    }),
+    sessionId: uuid("session_id").references(() => interviewSessions.id, {
+      onDelete: "set null",
+    }),
+    eventType: text("event_type")
+      .$type<"interview.completed" | "scorecard.ready">()
+      .notNull(),
+    targetUrl: text("target_url").notNull(),
+    payload: jsonb().$type<Record<string, unknown>>().notNull(),
+    status: text()
+      .$type<"pending" | "delivered" | "failed">()
+      .default("pending")
+      .notNull(),
+    attempts: integer().default(0).notNull(),
+    lastStatusCode: integer("last_status_code"),
+    lastError: text("last_error"),
+    nextRetryAt: timestampAt("next_retry_at"),
+    deliveredAt: timestampAt("delivered_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("webhook_deliveries_org_created_idx").on(t.orgId, t.createdAt.desc()),
+    index("webhook_deliveries_opening_idx").on(t.openingId),
+  ],
+).enableRLS();
+
+export const orgApiKeys = pgTable(
+  "org_api_keys",
+  {
+    id: id(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: text().notNull(),
+    keyPrefix: text("key_prefix").notNull(),
+    keyHash: text("key_hash").notNull().unique(),
+    createdBy: uuid("created_by").references(() => profiles.id, {
+      onDelete: "set null",
+    }),
+    lastUsedAt: timestampAt("last_used_at"),
+    revokedAt: timestampAt("revoked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("org_api_keys_org_idx").on(t.orgId)],
+).enableRLS();
 export const competencyResults = pgTable(
   "competency_results",
   {
@@ -515,3 +636,6 @@ export type InviteRow = typeof invitations.$inferSelect;
 export type ProfileRow = typeof profiles.$inferSelect;
 export type DocsConfigRow = typeof docsConfig.$inferSelect;
 export type DocsRevisionRow = typeof docsRevisions.$inferSelect;
+export type AudioChunkRow = typeof audioChunks.$inferSelect;
+export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect;
+export type OrgApiKeyRow = typeof orgApiKeys.$inferSelect;

@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { requireSessionAccess } from "@/lib/auth/guards";
 import {
+  audioChunks,
   events,
   interviewSessions,
   invitations,
@@ -21,6 +22,8 @@ import { defaultCalibration } from "@/lib/vision/features";
 import { computeBaseline } from "@/lib/vision/aggregator";
 import { integrityOnly } from "@/lib/vision/integrity";
 import { captureFiles, SEGMENTS_PER_CAPTURE } from "@/lib/recording/captures";
+import { enqueueInterviewProcessing } from "@/lib/jobs/orchestrator";
+import { sanitizeIntegrityTelemetry } from "@/lib/integrity/engine";
 import { body, fail, json, ok, route, type Params } from "@/lib/utils/http";
 import { ms } from "./live";
 import { interrupted, owner } from "./session";
@@ -67,6 +70,7 @@ const baselineSchema = z.object({
 const uploadKind = z.enum([
   "video_segment",
   "mic_audio",
+  "audio_chunk",
   "timeline",
   "landmarks",
   "pitch",
@@ -86,6 +90,8 @@ const eventSchema = z.object({
 const videoPath = (prefix: string, index: number) =>
   prefix + "/video/seg-" + String(index).padStart(3, "0") + ".webm";
 const micPath = (prefix: string) => prefix + "/audio/mic.webm";
+const audioChunkPath = (prefix: string, index: number) =>
+  prefix + "/audio/chunk-" + String(index).padStart(3, "0") + ".webm";
 const artifactPaths = {
   timeline: "timeline.json.gz",
   landmarks: "landmarks.bin.gz",
@@ -178,11 +184,14 @@ export const mediaUpload = route(async (request, context: Params<"id">) => {
   if (
     session.config.evaluation.nonverbalPolicy === "off" &&
     kind !== "video_segment" &&
-    kind !== "mic_audio"
+    kind !== "mic_audio" &&
+    kind !== "audio_chunk"
   )
     fail("FORBIDDEN", "Delivery analysis is disabled for this interview.");
   const bucket: Bucket =
-    kind === "video_segment" || kind === "mic_audio"
+    kind === "video_segment" ||
+    kind === "mic_audio" ||
+    kind === "audio_chunk"
       ? "recordings"
       : "artifacts";
   let path: string;
@@ -191,6 +200,9 @@ export const mediaUpload = route(async (request, context: Params<"id">) => {
     if (Math.floor(index / SEGMENTS_PER_CAPTURE) !== captureIndex)
       fail("BAD_REQUEST", "Invalid segment index.");
     path = videoPath(prefix, index);
+  } else if (kind === "audio_chunk") {
+    if (index === undefined) fail("BAD_REQUEST", "Supply a chunk index.");
+    path = audioChunkPath(part, index);
   } else if (kind === "mic_audio") path = micPath(part);
   else if (kind === "snapshot") {
     if (!eventId) fail("BAD_REQUEST", "Supply the snapshot event ID.");
@@ -203,6 +215,62 @@ export const mediaUpload = route(async (request, context: Params<"id">) => {
       kind !== "video_segment" && kind !== "snapshot",
     ),
   );
+});
+
+export const commitAudioChunk = route(async (request, context: Params<"id">) => {
+  const { session, database } = await requireSessionAccess(
+    (await context.params).id,
+    owner,
+  );
+  requireMediaWriteStatus(session.status);
+  const input = await body(
+    request,
+    z.object({
+      chunkIndex: z.number().int().nonnegative().max(1000),
+      storagePath: z.string().min(1).max(255),
+      startMs: ms,
+      endMs: ms,
+      durationMs: ms,
+      bytes,
+      turnIdx: z.number().int().nonnegative().nullable().optional(),
+      status: z.enum(["uploaded", "failed"]).default("uploaded"),
+      captureIndex: z.number().int().nonnegative().default(0),
+    }),
+  );
+  const prefix = session.userId + "/" + session.id;
+  const expectedPath = audioChunkPath(
+    capturePrefix(prefix, input.captureIndex),
+    input.chunkIndex,
+  );
+  if (input.storagePath !== expectedPath || input.endMs < input.startMs) {
+    fail("BAD_REQUEST", "Invalid audio chunk path or timing.");
+  }
+  await database
+    .insert(audioChunks)
+    .values({
+      sessionId: session.id,
+      chunkIndex: input.chunkIndex,
+      storagePath: input.storagePath,
+      startMs: input.startMs,
+      endMs: input.endMs,
+      durationMs: input.durationMs,
+      bytes: input.bytes,
+      turnIdx: input.turnIdx ?? null,
+      status: input.status,
+    })
+    .onConflictDoUpdate({
+      target: [audioChunks.sessionId, audioChunks.chunkIndex],
+      set: {
+        storagePath: input.storagePath,
+        startMs: input.startMs,
+        endMs: input.endMs,
+        durationMs: input.durationMs,
+        bytes: input.bytes,
+        turnIdx: input.turnIdx ?? null,
+        status: input.status,
+      },
+    });
+  return ok();
 });
 export const patchMediaRoute = route(async (request, context: Params<"id">) => {
   const { session, database } = await requireSessionAccess(
@@ -346,6 +414,64 @@ export const telemetry = route(async (request, context: Params<"id">) => {
     transcriptsAccepted: transcripts.length,
   });
 });
+const visionDeductionSchema = z.object({
+  id: z.string().min(1).max(120),
+  type: z.enum([
+    "gaze_aversion",
+    "poor_posture",
+    "fidgeting",
+    "face_missing",
+    "multiple_faces",
+  ]),
+  startMs: ms,
+  endMs: ms,
+  durationMs: ms,
+  markImpact: z.number().min(-25).max(0),
+  reason: z.string().min(1).max(400),
+  turnIdx: z.number().int().nonnegative().nullable().optional(),
+  snapshotPath: z.string().max(255).nullable().optional(),
+  snapshotUrl: z.string().max(500).nullable().optional(),
+});
+
+const integrityTelemetrySchema = z.object({
+  tabSwitchTimestamps: z.array(ms).max(200).default([]),
+  focusLossCount: z.number().int().nonnegative().max(1000).default(0),
+  totalHiddenMs: ms.default(0),
+  pasteCount: z.number().int().nonnegative().max(500).default(0),
+  events: z
+    .array(
+      z.object({
+        type: z.enum([
+          "tab_switch",
+          "window_blur",
+          "window_focus",
+          "paste",
+          "visibility_hidden",
+          "visibility_visible",
+        ]),
+        tMs: ms,
+        durationMs: ms.optional(),
+        meta: z.record(z.string(), z.unknown()).optional(),
+      }),
+    )
+    .max(500)
+    .default([]),
+  turnLatencies: z
+    .array(
+      z.object({
+        turnIdx: z.number().int().nonnegative(),
+        responseLatencyMs: ms.nullable(),
+        answerDurationMs: ms,
+        wordCount: z.number().int().nonnegative(),
+        wpm: z.number().nonnegative().nullable(),
+        pauseVarianceMs: z.number().nonnegative().nullable().optional(),
+        lexicalDensity: z.number().min(0).max(1).nullable().optional(),
+      }),
+    )
+    .max(100)
+    .default([]),
+});
+
 export const endSession = route(async (request, context: Params<"id">) => {
   const { session, database } = await requireSessionAccess(
     (await context.params).id,
@@ -358,6 +484,8 @@ export const endSession = route(async (request, context: Params<"id">) => {
       durationMs: ms,
       baseline: baselineSchema.nullable(),
       media: mediaSchema,
+      visionDeductions: z.array(visionDeductionSchema).max(50).optional(),
+      integrityTelemetry: integrityTelemetrySchema.optional(),
     }),
   );
   validateMedia(session.userId + "/" + session.id, input.media);
@@ -367,27 +495,35 @@ export const endSession = route(async (request, context: Params<"id">) => {
     (input.media.timeline || input.media.landmarks || input.media.pitch)
   )
     fail("FORBIDDEN", "Delivery analysis is disabled for this interview.");
-  return database.transaction(async (tx) => {
+  const result = await database.transaction(async (tx) => {
     const [s] = await tx
       .select()
       .from(interviewSessions)
       .where(eq(interviewSessions.id, session.id))
       .for("update");
     if (["ended", "processing", "completed"].includes(s.status))
-      return json({ ok: true, status: s.status });
+      return { alreadyEnded: true, status: s.status, sessionId: s.id };
     if (s.status !== "in_progress")
       fail("CONFLICT", "This interview is not running.");
+    const now = new Date();
     const summary = s.strategistState;
     if (summary) finalizeCoverage(summary);
     await tx
       .update(interviewSessions)
       .set({
-        status: "ended",
-        endedAt: new Date(),
+        status: "processing",
+        endedAt: now,
+        processingStartedAt: now,
+        processingError: null,
+        error: null,
         baseline: off ? null : input.baseline,
         endReason: input.endReason,
         durationMs: Math.min(s.config.hardCapMs, input.durationMs),
         media: mergeMedia(s.media, input.media),
+        visionDeductions: off ? [] : (input.visionDeductions ?? s.visionDeductions),
+        integrityTelemetry: input.integrityTelemetry
+          ? sanitizeIntegrityTelemetry(input.integrityTelemetry)
+          : s.integrityTelemetry,
         strategistState: summary,
       })
       .where(eq(interviewSessions.id, s.id));
@@ -405,7 +541,17 @@ export const endSession = route(async (request, context: Params<"id">) => {
             eq(invitations.sessionId, s.id),
           ),
         );
-    return ok();
+    return { alreadyEnded: false, status: "processing" as const, sessionId: s.id };
+  });
+  if (result.alreadyEnded) {
+    return json({ ok: true, status: result.status });
+  }
+  const job = await enqueueInterviewProcessing(result.sessionId, { database });
+  return json({
+    ok: true,
+    status: "processing",
+    jobId: job.jobId,
+    driver: job.driver,
   });
 });
 export const partialSession = route(async (_request, context: Params<"id">) => {

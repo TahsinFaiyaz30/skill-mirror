@@ -24,6 +24,10 @@ export type Opening = {
   jobDescription: string | null;
   status: "draft" | "active" | "closed";
   locked: boolean;
+  hiringSafeMode?: boolean;
+  blindReviewEnabled?: boolean;
+  webhookUrl?: string | null;
+  webhookConfigured?: boolean;
   config: OpeningConfig;
   updatedAt: string;
 };
@@ -56,6 +60,9 @@ export type CandidateRow = {
   decision: CandidateDecision | null;
   rating: number | null;
   candidateDeleted: boolean;
+  cohortPercentile?: number | null;
+  blindMasked?: boolean;
+  blindRevealed?: boolean;
 };
 export type PreviewRow = {
   sessionId: string;
@@ -105,6 +112,7 @@ export type Review = {
   decision: CandidateDecision | null;
   rating: number | null;
   notes: string;
+  blindRevealedAt?: string | null;
 };
 export type RecruiterReport = {
   report: ReportData;
@@ -119,13 +127,26 @@ export type RecruiterReport = {
       topSkills: string[];
     } | null;
   };
-  opening: { id: string; title: string };
+  opening: {
+    id: string;
+    title: string;
+    hiringSafeMode?: boolean;
+    blindReviewEnabled?: boolean;
+  };
+  cohortPercentile?: number | null;
+  blindReview?: {
+    enabled: boolean;
+    revealed: boolean;
+    revealedAt: string | null;
+  };
 };
 export type Comparison = {
   sessionId: string;
   name: string;
   recommendation: string;
   weightedScore: number;
+  cohortPercentile?: number | null;
+  blindMasked?: boolean;
   components: ComponentScores;
   competencies: CompetencyResult[];
   softSkills: SoftDimension[];
