@@ -26,6 +26,7 @@ export type VisionDelegate = "GPU" | "CPU" | "SIMULATED";
 export type SyntheticScenario =
   | "steady"
   | "gaze_drift"
+  | "rapid_eyes"
   | "slouch"
   | "hand_near_face";
 
@@ -220,6 +221,11 @@ export function createSyntheticLandmarkFrame(
     yawDeg = 24;
     lookX = 0.52;
     lookY = -0.1;
+  } else if (scenario === "rapid_eyes") {
+    // Rapid left-right eye darting to demonstrate fast eye-movement red signal.
+    lookX = Math.sin(sec * 16) * 0.65;
+    lookY = Math.cos(sec * 12) * 0.25;
+    yawDeg = Math.sin(sec * 6) * 4;
   }
 
   const faceLandmarks: NormalizedLandmark[] = Array.from({ length: 478 }, () => ({

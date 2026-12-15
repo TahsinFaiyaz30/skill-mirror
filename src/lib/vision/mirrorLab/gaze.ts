@@ -25,6 +25,8 @@ export type GazeTrackerOptions = {
   pitchThresholdDeg?: number;
   blendshapeXThreshold?: number;
   blendshapeYThreshold?: number;
+  rapidEyeVelocityThreshold?: number;
+  rapidEyeWindowMs?: number;
   minConfidence?: number;
 };
 
@@ -163,6 +165,8 @@ export class GazeTracker {
   private readonly pitchThresholdDeg: number;
   private readonly blendshapeXThreshold: number;
   private readonly blendshapeYThreshold: number;
+  private readonly rapidEyeVelocityThreshold: number;
+  private readonly rapidEyeWindowMs: number;
   private readonly minConfidence: number;
 
   private initialized = false;
@@ -174,6 +178,7 @@ export class GazeTracker {
   private lastReading: GazeReading | null = null;
   private prevIrisMid: { x: number; y: number } | null = null;
   private unstableStreak = 0;
+  private gazeHistory: Array<{ tMs: number; x: number; y: number }> = [];
 
   constructor(options: GazeTrackerOptions = {}) {
     this.alpha = clamp(options.emaAlpha ?? DEFAULT_GAZE_EMA_ALPHA, 0.05, 1);
@@ -181,6 +186,8 @@ export class GazeTracker {
     this.pitchThresholdDeg = options.pitchThresholdDeg ?? 14;
     this.blendshapeXThreshold = options.blendshapeXThreshold ?? 0.28;
     this.blendshapeYThreshold = options.blendshapeYThreshold ?? 0.26;
+    this.rapidEyeVelocityThreshold = options.rapidEyeVelocityThreshold ?? 1.25;
+    this.rapidEyeWindowMs = options.rapidEyeWindowMs ?? 1200;
     this.minConfidence = options.minConfidence ?? 0.45;
   }
 
@@ -194,15 +201,18 @@ export class GazeTracker {
     this.lastReading = null;
     this.prevIrisMid = null;
     this.unstableStreak = 0;
+    this.gazeHistory = [];
   }
 
   update(
     face: RawFaceFrame | null,
     calibration?: MirrorLabCalibration | null,
+    tMs?: number,
   ): GazeReading {
     if (!face || face.landmarks.length < 10) {
       this.prevIrisMid = null;
       this.unstableStreak = 0;
+      this.gazeHistory = [];
       const reading: GazeReading = {
         hasFace: false,
         rawGazeX: 0,
@@ -212,6 +222,8 @@ export class GazeTracker {
         headPose: { ...ZERO_POSE },
         combinedYawDeg: 0,
         combinedPitchDeg: 0,
+        eyeVelocity: 0,
+        rapidEyeMovement: false,
         isBlinking: false,
         lowConfidence: true,
         lowConfidenceReason: "no_face",
@@ -323,6 +335,34 @@ export class GazeTracker {
     const combinedPitchDeg = deltaPitch + deltaGazeY * 26;
 
     const lowConfidence = lowConfidenceReason !== null;
+
+    // Track eye-movement speed over a rolling 1.2s window (ignoring blinks & low confidence).
+    let eyeVelocity = 0;
+    let rapidEyeMovement = false;
+    if (!lowConfidence && !isBlinking && typeof tMs === "number") {
+      this.gazeHistory.push({ tMs, x: gazeX, y: gazeY });
+      this.gazeHistory = this.gazeHistory.filter(
+        (pt) => tMs - pt.tMs <= this.rapidEyeWindowMs && pt.tMs <= tMs,
+      );
+      if (this.gazeHistory.length >= 3) {
+        let totalTravel = 0;
+        let totalDtSec = 0;
+        for (let i = 1; i < this.gazeHistory.length; i++) {
+          const prev = this.gazeHistory[i - 1];
+          const curr = this.gazeHistory[i];
+          const dtSec = (curr.tMs - prev.tMs) / 1000;
+          if (dtSec > 0.005) {
+            totalTravel += Math.hypot(curr.x - prev.x, curr.y - prev.y);
+            totalDtSec += dtSec;
+          }
+        }
+        if (totalDtSec >= 0.25) {
+          eyeVelocity = totalTravel / totalDtSec;
+          rapidEyeMovement = eyeVelocity > this.rapidEyeVelocityThreshold;
+        }
+      }
+    }
+
     const offCamera =
       !lowConfidence &&
       !isBlinking &&
@@ -349,6 +389,8 @@ export class GazeTracker {
       },
       combinedYawDeg,
       combinedPitchDeg,
+      eyeVelocity,
+      rapidEyeMovement,
       isBlinking,
       lowConfidence,
       lowConfidenceReason,

@@ -57,6 +57,8 @@ export type GazeReading = {
   headPose: HeadPose;
   combinedYawDeg: number;
   combinedPitchDeg: number;
+  eyeVelocity: number;
+  rapidEyeMovement: boolean;
   isBlinking: boolean;
   lowConfidence: boolean;
   lowConfidenceReason: LowConfidenceReason | null;
@@ -163,6 +165,23 @@ export type DrillPreset = {
   prompt: string;
 };
 
+export type PresencePointEvent = {
+  id: number;
+  tMs: number;
+  delta: number;
+  signal: "posture" | "eye" | "hands" | "streak";
+  tone: "green" | "red";
+  reason: string;
+};
+
+export type PresencePointsSnapshot = {
+  points: number;
+  streakSec: number;
+  greenCount: number;
+  redCount: number;
+  recentEvents: PresencePointEvent[];
+};
+
 export type DrillResult = {
   presetId: DrillId;
   title: string;
@@ -173,6 +192,7 @@ export type DrillResult = {
   postureAlignedPct: number;
   handsCalmPct: number;
   calmStabilityScore: number;
+  pointsEarned: number;
   summaryTip: string;
 };
 

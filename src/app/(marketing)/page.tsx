@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { Reveal } from "@/components/common/reveal";
 import { LandingAuthGuard } from "@/components/landing/auth-guard";
-import { HeroMirrorPreview } from "@/components/landing/hero-mirror-preview";
+import { HeroMirrorStage } from "@/components/landing/hero-mirror-stage";
 import { Brand } from "@/components/shell/brand";
 import { authenticatedHome, getUser } from "@/lib/auth/guards";
 
@@ -31,42 +31,42 @@ export const dynamic = "force-dynamic";
 const does = [
   [
     MessagesSquare,
-    "Realistic questions",
-    "Questions are based on your CV, the role and the company. Vague answers get follow-up questions, as in a real interview.",
+    "Questions tailored to your role",
+    "Share your CV and the job you want. The AI interviewer asks realistic questions and follows up naturally when you have more to explain.",
   ],
   [
     Video,
-    "Feedback on how you speak",
-    "Besides what you say, SkillMirror looks at your pace, pauses, filler words, eye contact and posture.",
+    "Mirror Lab: live posture & eye signals",
+    "Warm up on camera before any interview. Get clear green and red signals on your posture, eye movement, and hand gestures while collecting practice points.",
   ],
   [
     ClipboardCheck,
-    "A report you can use",
-    "You get a score, your strengths, the areas to improve and short video clips of the key moments.",
+    "Clear feedback you can replay",
+    "Finish with a plain-English score, your strengths, small habits to fix, and short video clips of the exact moments that mattered.",
   ],
 ] as const;
 
-// The same order the app uses: name the interview, add a CV, talk, read.
+// The same order the app uses: warm up or set up, add a CV, talk, read.
 const steps = [
   [
     BriefcaseBusiness,
-    "Set up the interview",
-    "Enter the role and company, choose the level and pick 10 or 20 minutes.",
+    "Pick your role & length",
+    "Choose the job you are preparing for and a comfortable 10- or 20-minute session.",
   ],
   [
     FileText,
-    "Upload your CV",
-    "Your skills, experience and projects are used to plan the questions.",
+    "Add your CV & warm up",
+    "Upload your CV for tailored questions, or spend 30 seconds in Mirror Lab to check posture and eye contact.",
   ],
   [
     Mic,
-    "Take the interview",
-    "Answer out loud with your camera on, in Chrome or Edge on a computer.",
+    "Answer out loud on camera",
+    "Have a natural spoken interview right in Chrome or Edge — no downloads needed.",
   ],
   [
     ClipboardCheck,
-    "Review your report",
-    "See your score, watch key moments again and practice with the suggested exercises.",
+    "Watch your key moments",
+    "Review your score, see what went well, and practice specific tips before the real day.",
   ],
 ] as const;
 
@@ -195,16 +195,16 @@ export default async function Landing() {
             <div className="lp-hero-copy">
               <span className="lp-eyebrow">
                 <i aria-hidden="true" />
-                Resumes claim skills · Live interviews prove them
+                Walk into your next interview calm &amp; prepared
               </span>
               <h1 className="lp-title">
                 Practice job interviews with an{" "}
                 <span className="lp-title-accent">AI&nbsp;interviewer</span>
               </h1>
               <p className="lp-lead">
-                Go beyond static resumes and bullet points. Answer adaptive
-                follow-ups out loud on camera, uncover real skill gaps, and get
-                an evidence-backed report tied to exact video moments.
+                Answer real interview questions out loud on camera. Get clear
+                green-and-red feedback on your posture, eye contact, and answers
+                — so you know exactly what to improve before the real day.
               </p>
               <div className="lp-cta">
                 <Link className="button lg accent" href="/signup">
@@ -224,8 +224,8 @@ export default async function Landing() {
                   10 or 20 minutes
                 </li>
                 <li>
-                  <Play size={15} aria-hidden="true" />
-                  Timestamped video proof
+                  <Eye size={15} aria-hidden="true" />
+                  Live posture &amp; eye feedback
                 </li>
                 <li>
                   <Lock size={15} aria-hidden="true" />
@@ -235,7 +235,7 @@ export default async function Landing() {
             </div>
 
             <div className="lp-hero-visual">
-              <HeroMirrorPreview />
+              <HeroMirrorStage />
             </div>
           </div>
 

@@ -5,12 +5,14 @@ import { useRouter } from "next/navigation";
 import {
   Activity,
   ArrowRight,
+  Award,
   Camera,
   CameraOff,
   CheckCircle2,
   Cpu,
   Crosshair,
   Eye,
+  Flame,
   Hand,
   Info,
   Play,
@@ -31,6 +33,7 @@ import {
   GazeTracker,
   MirrorLabRuntime,
   PostureTracker,
+  PresencePointsTracker,
   clearCalibration,
   loadCalibration,
   renderMirrorLabOverlay,
@@ -42,6 +45,7 @@ import {
   type DrillResult,
   type LayerToggles,
   type MirrorLabCalibration,
+  type PresencePointsSnapshot,
   type RuntimeTelemetry,
   type SyntheticScenario,
 } from "@/lib/vision/mirrorLab";
@@ -51,6 +55,14 @@ const INITIAL_COACHING: CoachingState = {
   posture: { status: "inactive", deviationMs: 0, recoveryMs: 0, hint: null },
   hands: { status: "inactive", deviationMs: 0, recoveryMs: 0, hint: null },
   overallCalmScore: 100,
+};
+
+const INITIAL_POINTS: PresencePointsSnapshot = {
+  points: 0,
+  streakSec: 0,
+  greenCount: 0,
+  redCount: 0,
+  recentEvents: [],
 };
 
 const INITIAL_TOGGLES: LayerToggles = {
@@ -64,7 +76,7 @@ function statusLabel(status: CoachingIndicatorStatus): string {
     case "aligned":
       return "Aligned";
     case "drifting":
-      return "Gentle drift";
+      return "Needs fix";
     case "low_confidence":
       return "Low light";
     case "inactive":
@@ -82,30 +94,30 @@ function statusColors(status: CoachingIndicatorStatus): {
   switch (status) {
     case "aligned":
       return {
-        bg: "rgba(52, 211, 153, 0.12)",
-        border: "rgba(52, 211, 153, 0.35)",
-        dot: "#34d399",
-        text: "#a7f3d0",
+        bg: "rgba(34, 197, 94, 0.11)",
+        border: "rgba(34, 197, 94, 0.42)",
+        dot: "#22c55e",
+        text: "#86efac",
       };
     case "drifting":
       return {
-        bg: "rgba(251, 191, 36, 0.14)",
-        border: "rgba(251, 191, 36, 0.38)",
-        dot: "#fbbf24",
-        text: "#fde68a",
+        bg: "rgba(239, 68, 68, 0.13)",
+        border: "rgba(239, 68, 68, 0.48)",
+        dot: "#ef4444",
+        text: "#fca5a5",
       };
     case "low_confidence":
       return {
-        bg: "rgba(148, 163, 184, 0.14)",
-        border: "rgba(148, 163, 184, 0.32)",
+        bg: "rgba(148, 163, 184, 0.12)",
+        border: "rgba(148, 163, 184, 0.3)",
         dot: "#94a3b8",
         text: "#cbd5e1",
       };
     case "inactive":
     default:
       return {
-        bg: "rgba(148, 163, 184, 0.08)",
-        border: "rgba(148, 163, 184, 0.22)",
+        bg: "var(--surface)",
+        border: "var(--border)",
         dot: "#64748b",
         text: "#94a3b8",
       };
@@ -145,6 +157,8 @@ export function MirrorLabStudio({
     simulated: defaultSimulated,
   });
   const [coaching, setCoaching] = useState<CoachingState>(INITIAL_COACHING);
+  const [pointsSnapshot, setPointsSnapshot] =
+    useState<PresencePointsSnapshot>(INITIAL_POINTS);
 
   const [calibration, setCalibration] = useState<MirrorLabCalibration | null>(
     null,
@@ -184,14 +198,16 @@ export function MirrorLabStudio({
   const coachingMachineRef = useRef<CoachingStateMachine>(
     new CoachingStateMachine(),
   );
+  const pointsTrackerRef = useRef<PresencePointsTracker>(
+    new PresencePointsTracker(),
+  );
   const drillTrackerRef = useRef<DrillSessionTracker | null>(null);
   const viewportSizeRef = useRef<{ width: number; height: number }>({
-    width: 640,
-    height: 360,
+    width: 960,
+    height: 540,
   });
   const lastUiSyncRef = useRef<number>(0);
 
-  // Keep refs synced with React state for zero-allocation RAF access.
   useEffect(() => {
     togglesRef.current = toggles;
   }, [toggles]);
@@ -200,7 +216,6 @@ export function MirrorLabStudio({
     calibrationRef.current = calibration;
   }, [calibration]);
 
-  // Load any previously saved personal calibration on client mount.
   useEffect(() => {
     const saved = loadCalibration();
     if (!saved) return;
@@ -210,7 +225,6 @@ export function MirrorLabStudio({
     return () => window.clearTimeout(id);
   }, []);
 
-  // Keep canvas backing buffer DPI-sharp via ResizeObserver.
   useEffect(() => {
     const viewport = viewportRef.current;
     const canvas = canvasRef.current;
@@ -238,13 +252,11 @@ export function MirrorLabStudio({
     return () => window.removeEventListener("resize", sync);
   }, []);
 
-  // Update synthetic scenario cleanly without restarting the runtime.
   useEffect(() => {
     syntheticScenarioRef.current = syntheticScenario;
     runtimeRef.current?.setSyntheticScenario(syntheticScenario);
   }, [syntheticScenario]);
 
-  // Main dual-landmarker runtime lifecycle with complete teardown on unmount.
   useEffect(() => {
     let cancelled = false;
     let acquiredStream: MediaStream | null = null;
@@ -252,6 +264,7 @@ export function MirrorLabStudio({
     gazeTrackerRef.current.reset();
     postureTrackerRef.current.reset();
     coachingMachineRef.current.reset();
+    pointsTrackerRef.current.reset();
 
     const runtime = new MirrorLabRuntime({
       targetFps: 14,
@@ -265,7 +278,7 @@ export function MirrorLabStudio({
         const tMs = rawFrame.tMs;
         const cal = calibrationRef.current;
 
-        const gaze = gazeTrackerRef.current.update(rawFrame.face, cal);
+        const gaze = gazeTrackerRef.current.update(rawFrame.face, cal, tMs);
         const posture = postureTrackerRef.current.update(
           rawFrame.pose,
           tMs,
@@ -276,6 +289,7 @@ export function MirrorLabStudio({
           gaze,
           posture,
         );
+        const nextPoints = pointsTrackerRef.current.update(tMs, nextCoaching);
 
         // Process 3-second calibration collector when active.
         const collector = collectorRef.current;
@@ -362,10 +376,10 @@ export function MirrorLabStudio({
           });
         }
 
-        // Throttle React HUD state updates slightly (~6-7 Hz) to keep DOM super light.
         if (tMs - lastUiSyncRef.current >= 140) {
           lastUiSyncRef.current = tMs;
           setCoaching(nextCoaching);
+          setPointsSnapshot(nextPoints);
           setTelemetry(currentTelemetry);
         }
       },
@@ -386,7 +400,7 @@ export function MirrorLabStudio({
       ) {
         if (!cancelled) {
           setCameraError(
-            "Webcam access is unavailable in this browser. Switch to the Simulated Studio Feed to preview Mirror Lab.",
+            "Webcam access is unavailable in this browser. Switch to the Simulated Feed to preview Mirror Lab.",
           );
         }
         return;
@@ -416,8 +430,8 @@ export function MirrorLabStudio({
         if (!cancelled) {
           const message =
             err instanceof Error && err.name === "NotAllowedError"
-              ? "Camera permission was denied. Allow webcam access in your browser settings or try the Simulated Studio Feed."
-              : "Could not access your webcam. Check that no other app is using it, or try the Simulated Studio Feed.";
+              ? "Camera permission was denied. Allow webcam access in your browser settings or try the Simulated Feed."
+              : "Could not access your webcam. Check that no other app is using it, or try the Simulated Feed.";
           setCameraError(message);
         }
       }
@@ -464,6 +478,11 @@ export function MirrorLabStudio({
       progress: 0,
       notice: "Personal baseline cleared.",
     });
+  }, []);
+
+  const handleResetPoints = useCallback(() => {
+    pointsTrackerRef.current.reset();
+    setPointsSnapshot(INITIAL_POINTS);
   }, []);
 
   const selectedPreset =
@@ -517,27 +536,50 @@ export function MirrorLabStudio({
       ? "On-device • Simulated"
       : `On-device • ${telemetry.delegate}`;
 
+  const anyRed =
+    coaching.posture.status === "drifting" ||
+    coaching.eyeContact.status === "drifting" ||
+    coaching.hands.status === "drifting";
+  const allGreen =
+    coaching.posture.status === "aligned" &&
+    coaching.eyeContact.status === "aligned" &&
+    coaching.hands.status === "aligned";
+
+  const stageBorderColor = anyRed
+    ? "rgba(239, 68, 68, 0.55)"
+    : allGreen
+      ? "rgba(34, 197, 94, 0.45)"
+      : "var(--border-strong)";
+
   const statusItems: Array<{
     key: string;
     label: string;
+    goodText: string;
+    pointTag: string;
     state: CoachingState["eyeContact"];
     icon: typeof Eye;
   }> = [
     {
-      key: "eye",
-      label: "Eye Contact",
-      state: coaching.eyeContact,
-      icon: Eye,
-    },
-    {
       key: "posture",
       label: "Posture",
+      goodText: "Sitting tall & level",
+      pointTag: coaching.posture.status === "drifting" ? "−5 pts" : "+5 pts",
       state: coaching.posture,
       icon: Activity,
     },
     {
+      key: "eye",
+      label: "Eye Contact",
+      goodText: "Steady gaze on camera",
+      pointTag: coaching.eyeContact.status === "drifting" ? "−5 pts" : "+5 pts",
+      state: coaching.eyeContact,
+      icon: Eye,
+    },
+    {
       key: "hands",
       label: "Hands & Calmness",
+      goodText: "Relaxed, natural gestures",
+      pointTag: coaching.hands.status === "drifting" ? "−3 pts" : "+5 pts",
       state: coaching.hands,
       icon: Hand,
     },
@@ -551,45 +593,35 @@ export function MirrorLabStudio({
     {
       key: "postureSkeleton",
       label: "Posture Skeleton",
-      description: "Shoulder level bar, vertical spine guide, and upper joints",
+      description: "Shoulder line and spine alignment guide",
     },
     {
       key: "eyeGaze",
       label: "Eye Gaze Tracker",
-      description: "Iris focus rings, lens target zone, and gaze drift arrow",
+      description: "Iris focus rings, lens target, and eye movement cue",
     },
     {
       key: "handsFidget",
       label: "Gesture & Fidget Guide",
-      description: "Wrist markers and soft proximity halo after 2.5s debounce",
+      description: "Wrist markers and hand-near-face alert",
     },
   ];
 
   return (
     <div className="stack" data-testid="mirror-lab-studio">
-      {/* Header */}
-      <div className="between" style={{ gap: "16px", flexWrap: "wrap" }}>
+      {/* Compact Header */}
+      <div className="between" style={{ gap: "14px", flexWrap: "wrap" }}>
         <div className="stack-xs">
-          <div className="cluster" style={{ gap: "10px" }}>
-            <h1 style={{ fontSize: "1.75rem", fontWeight: 600 }}>
-              Mirror Lab
-            </h1>
-            <span
-              className="badge"
-              style={{
-                background: "rgba(52, 211, 153, 0.14)",
-                color: "#a7f3d0",
-                borderColor: "rgba(52, 211, 153, 0.3)",
-              }}
-            >
-              Practice Mode • 100% On-device
-            </span>
+          <div className="cluster" style={{ gap: "10px", flexWrap: "wrap" }}>
+            <h1 style={{ fontSize: "1.75rem", fontWeight: 600 }}>Mirror Lab</h1>
+            <span className="badge success">Practice Mode • On-device</span>
           </div>
           <p className="muted">
-            Calm, real-time camera presence coaching with zero LLM or API calls.
+            Green signals earn points for good posture, steady eyes, and calm
+            gestures; red signals show what to adjust right away.
           </p>
         </div>
-        <div className="cluster" style={{ gap: "10px" }}>
+        <div className="cluster" style={{ gap: "10px", flexWrap: "wrap" }}>
           <button
             type="button"
             className="button secondary"
@@ -612,7 +644,7 @@ export function MirrorLabStudio({
           </button>
           <button
             type="button"
-            className="button"
+            className="button accent"
             onClick={handleSaveAndGoToInterview}
           >
             Save Calibration &amp; Go to Interview
@@ -621,28 +653,18 @@ export function MirrorLabStudio({
         </div>
       </div>
 
-      {/* Dismissible honest coaching accuracy note */}
+      {/* Dismissible quiet coaching note (flat hairline strip, no card) */}
       {!noteDismissed && (
-        <div
-          role="note"
-          className="card between"
-          style={{
-            padding: "11px 16px",
-            gap: "12px",
-            borderColor: "var(--border-strong)",
-            background: "var(--surface)",
-          }}
-        >
-          <div className="cluster" style={{ gap: "10px" }}>
+        <div role="note" className="mirror-lab-note-strip">
+          <div className="cluster" style={{ gap: "8px" }}>
             <Info
-              size={16}
+              size={14}
               aria-hidden="true"
-              style={{ color: "#94a3b8", flexShrink: 0 }}
+              style={{ color: "var(--muted)", flexShrink: 0 }}
             />
             <span className="small muted">
               Self-coaching preview — gaze accuracy can vary with glasses or
-              lighting. Nothing recorded here is sent to servers or used in
-              Hiring Mode.
+              lighting. Everything stays private on your device.
             </span>
           </div>
           <button
@@ -650,41 +672,30 @@ export function MirrorLabStudio({
             className="button ghost"
             aria-label="Dismiss coaching note"
             onClick={() => setNoteDismissed(true)}
-            style={{ padding: "4px 6px" }}
+            style={{ padding: "2px 6px", minHeight: "auto" }}
           >
             <X size={15} aria-hidden="true" />
           </button>
         </div>
       )}
 
-      {/* Main Responsive Studio Grid */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-          gap: "20px",
-          alignItems: "start",
-        }}
-      >
-        {/* Left Column: Camera Viewport + Real-Time Status Strip */}
-        <div className="stack" style={{ gridColumn: "span 1" }}>
-          <div
-            className="card"
-            style={{
-              padding: "12px",
-              overflow: "hidden",
-              borderColor: "rgba(148, 163, 184, 0.2)",
-            }}
-          >
+      {/* Prominent Camera-First Studio Layout (open hairline canvas, zero clutter) */}
+      <div className="mirror-lab-layout">
+        {/* MAIN PROMINENT COLUMN: Large Camera Display + Open Green/Red Signals + Points */}
+        <div className="mirror-lab-stage-col">
+          <div>
             <div
               ref={viewportRef}
               style={{
                 position: "relative",
                 width: "100%",
                 aspectRatio: "16 / 9",
-                borderRadius: "12px",
+                minHeight: "360px",
+                borderRadius: "14px",
                 overflow: "hidden",
-                background: "#0b1120",
+                background: "#121316",
+                border: `1.5px solid ${stageBorderColor}`,
+                transition: "border-color 220ms ease",
               }}
             >
               {/* Raw unmirrored <video> fed to MediaPipe; visually mirrored via CSS ONLY */}
@@ -704,7 +715,7 @@ export function MirrorLabStudio({
                 }}
               />
 
-              {/* Synced HiDPI minimal HUD overlay (never mirrors text labels) */}
+              {/* Synced HiDPI minimal HUD overlay */}
               <canvas
                 ref={canvasRef}
                 data-testid="mirror-lab-canvas"
@@ -729,17 +740,64 @@ export function MirrorLabStudio({
                   gap: "6px",
                   padding: "5px 10px",
                   borderRadius: "999px",
-                  background: "rgba(15, 23, 42, 0.78)",
-                  border: "1px solid rgba(148, 163, 184, 0.28)",
+                  background: "rgba(20, 21, 23, 0.82)",
+                  border: "1px solid var(--border-strong)",
                   fontSize: "0.75rem",
-                  color: "#e2e8f0",
+                  color: "var(--foreground)",
                   backdropFilter: "blur(6px)",
                 }}
               >
-                <Cpu size={13} aria-hidden="true" style={{ color: "#34d399" }} />
+                <Cpu
+                  size={13}
+                  aria-hidden="true"
+                  style={{ color: "#22c55e" }}
+                />
                 <span>{delegateBadge}</span>
                 {telemetry.fps > 0 && (
                   <span className="mono muted">• {telemetry.fps} FPS</span>
+                )}
+              </div>
+
+              {/* Top-right Live Points HUD Badge */}
+              <div
+                data-testid="camera-points-badge"
+                style={{
+                  position: "absolute",
+                  top: "12px",
+                  right: "12px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "7px",
+                  padding: "5px 12px",
+                  borderRadius: "999px",
+                  background: "rgba(20, 21, 23, 0.84)",
+                  border: `1px solid ${stageBorderColor}`,
+                  fontSize: "0.78rem",
+                  fontWeight: 700,
+                  color: "var(--foreground)",
+                  backdropFilter: "blur(6px)",
+                }}
+              >
+                <Award
+                  size={14}
+                  aria-hidden="true"
+                  style={{ color: "var(--orange)" }}
+                />
+                <span className="mono">{pointsSnapshot.points} pts</span>
+                {pointsSnapshot.streakSec >= 3 && (
+                  <span
+                    className="mono"
+                    style={{
+                      color: "#86efac",
+                      fontSize: "0.72rem",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "3px",
+                    }}
+                  >
+                    <Flame size={12} aria-hidden="true" />
+                    {pointsSnapshot.streakSec}s
+                  </span>
                 )}
               </div>
 
@@ -752,18 +810,18 @@ export function MirrorLabStudio({
                   style={{
                     position: "absolute",
                     left: "50%",
-                    bottom: "16px",
+                    bottom: "18px",
                     transform: "translateX(-50%)",
-                    padding: "10px 18px",
+                    padding: "10px 20px",
                     borderRadius: "12px",
-                    background: "rgba(15, 23, 42, 0.88)",
-                    border: "1px solid rgba(52, 211, 153, 0.45)",
-                    color: "#ecfdf5",
-                    fontSize: "0.875rem",
-                    fontWeight: 500,
+                    background: "rgba(20, 21, 23, 0.9)",
+                    border: "1px solid rgba(34, 197, 94, 0.55)",
+                    color: "#f2f4f1",
+                    fontSize: "0.9rem",
+                    fontWeight: 600,
                     textAlign: "center",
                     backdropFilter: "blur(8px)",
-                    minWidth: "260px",
+                    minWidth: "270px",
                   }}
                 >
                   Look directly at your camera lens...{" "}
@@ -785,13 +843,13 @@ export function MirrorLabStudio({
                     gap: "12px",
                     padding: "24px",
                     textAlign: "center",
-                    background: "rgba(11, 17, 32, 0.94)",
+                    background: "rgba(20, 21, 23, 0.95)",
                   }}
                 >
                   <CameraOff
                     size={28}
                     aria-hidden="true"
-                    style={{ color: "#fbbf24" }}
+                    style={{ color: "#f87171" }}
                   />
                   <p style={{ maxWidth: "420px", fontSize: "0.92rem" }}>
                     {cameraError}
@@ -807,7 +865,7 @@ export function MirrorLabStudio({
                     </button>
                     <button
                       type="button"
-                      className="button"
+                      className="button accent"
                       onClick={() => setSimulated(true)}
                     >
                       <Sparkles size={14} aria-hidden="true" />
@@ -818,26 +876,28 @@ export function MirrorLabStudio({
               )}
             </div>
 
-            {/* Simulated Scenario Quick-Switcher (visible in simulated/demo mode) */}
+            {/* Simulated Scenario Quick-Switcher (open row right under camera) */}
             {simulated && (
               <div
                 className="between"
                 style={{
                   marginTop: "10px",
-                  paddingTop: "10px",
-                  borderTop: "1px solid rgba(148, 163, 184, 0.14)",
                   gap: "8px",
                   flexWrap: "wrap",
                 }}
               >
-                <span className="small muted">Simulated feed posture:</span>
-                <div className="cluster" style={{ gap: "6px", flexWrap: "wrap" }}>
+                <span className="small muted">Test live signals:</span>
+                <div
+                  className="cluster"
+                  style={{ gap: "6px", flexWrap: "wrap" }}
+                >
                   {(
                     [
-                      ["steady", "Steady"],
-                      ["gaze_drift", "Gaze Drift"],
-                      ["slouch", "Slouch"],
-                      ["hand_near_face", "Hand Near Face"],
+                      ["steady", "Steady (Green)"],
+                      ["rapid_eyes", "Fast Eyes (Red)"],
+                      ["gaze_drift", "Look Away (Red)"],
+                      ["slouch", "Bad Posture (Red)"],
+                      ["hand_near_face", "Hand Near Face (Red)"],
                     ] as const
                   ).map(([id, label]) => (
                     <button
@@ -845,10 +905,14 @@ export function MirrorLabStudio({
                       type="button"
                       className={
                         syntheticScenario === id
-                          ? "button small"
-                          : "button ghost small"
+                          ? "button sm"
+                          : "button ghost sm"
                       }
-                      style={{ padding: "4px 10px", fontSize: "0.78rem" }}
+                      style={{
+                        padding: "4px 10px",
+                        minHeight: "30px",
+                        fontSize: "0.78rem",
+                      }}
                       onClick={() => setSyntheticScenario(id)}
                     >
                       {label}
@@ -859,88 +923,201 @@ export function MirrorLabStudio({
             )}
           </div>
 
-          {/* Real-Time Status Strip: Three Calm Pills */}
+          {/* Open Flat Green / Red Signal Strip (hairline dividers, no boxes) */}
           <div
-            className="grid-3"
-            style={{ gap: "12px" }}
+            className="mirror-lab-signals-grid"
             aria-label="Real-time presence status"
           >
             {statusItems.map((item) => {
               const Icon = item.icon;
               const palette = statusColors(item.state.status);
+              const isGreen = item.state.status === "aligned";
+              const isRed = item.state.status === "drifting";
               return (
                 <div
                   key={item.key}
-                  className="card stack-xs"
+                  className="mirror-lab-signal-item"
                   data-testid={`status-pill-${item.key}`}
-                  style={{
-                    padding: "12px 14px",
-                    background: palette.bg,
-                    borderColor: palette.border,
-                  }}
                 >
                   <div className="between" style={{ gap: "8px" }}>
                     <span
                       className="cluster"
-                      style={{ gap: "6px", fontSize: "0.84rem", fontWeight: 500 }}
+                      style={{
+                        gap: "6px",
+                        fontSize: "0.84rem",
+                        fontWeight: 600,
+                        color: "var(--soft)",
+                      }}
                     >
-                      <Icon size={15} aria-hidden="true" />
+                      <Icon size={14} aria-hidden="true" />
                       {item.label}
                     </span>
                     <span
-                      style={{
-                        width: "8px",
-                        height: "8px",
-                        borderRadius: "999px",
-                        background: palette.dot,
-                      }}
-                      aria-hidden="true"
-                    />
+                      className="cluster"
+                      style={{ gap: "6px", fontSize: "0.75rem" }}
+                    >
+                      {(isGreen || isRed) && (
+                        <strong
+                          className="mono"
+                          style={{ color: palette.text }}
+                        >
+                          {item.pointTag}
+                        </strong>
+                      )}
+                      <span
+                        style={{
+                          width: "9px",
+                          height: "9px",
+                          borderRadius: "999px",
+                          background: palette.dot,
+                          boxShadow: isGreen
+                            ? "0 0 0 3px rgba(34, 197, 94, 0.24)"
+                            : isRed
+                              ? "0 0 0 3px rgba(239, 68, 68, 0.28)"
+                              : undefined,
+                        }}
+                        aria-hidden="true"
+                      />
+                    </span>
                   </div>
-                  <strong style={{ fontSize: "0.92rem", color: palette.text }}>
+                  <strong style={{ fontSize: "0.96rem", color: palette.text }}>
                     {statusLabel(item.state.status)}
                   </strong>
-                  {item.state.hint && (
-                    <p className="small muted" style={{ fontSize: "0.76rem" }}>
-                      {item.state.hint}
-                    </p>
-                  )}
+                  <p className="small muted" style={{ fontSize: "0.78rem" }}>
+                    {item.state.hint ??
+                      (isGreen ? item.goodText : "Waiting for camera…")}
+                  </p>
                 </div>
               );
             })}
           </div>
+
+          {/* Open Flat Practice Points Strip (no card box) */}
+          <section
+            className="mirror-lab-points-bar"
+            aria-label="Collected practice points"
+            data-testid="presence-points-panel"
+          >
+            <div className="between" style={{ gap: "12px", flexWrap: "wrap" }}>
+              <div
+                className="cluster"
+                style={{ gap: "12px", flexWrap: "wrap" }}
+              >
+                <div className="cluster" style={{ gap: "7px" }}>
+                  <Award
+                    size={17}
+                    aria-hidden="true"
+                    style={{ color: "var(--orange)" }}
+                  />
+                  <strong style={{ fontSize: "0.96rem" }}>
+                    Practice Points
+                  </strong>
+                </div>
+                <span
+                  data-testid="presence-points"
+                  className="mono"
+                  style={{
+                    fontSize: "1.15rem",
+                    fontWeight: 700,
+                    color: "#86efac",
+                  }}
+                >
+                  {pointsSnapshot.points} pts
+                </span>
+                <span className="small muted">
+                  <strong className="mono" style={{ color: "#86efac" }}>
+                    {pointsSnapshot.greenCount}
+                  </strong>{" "}
+                  green ·{" "}
+                  <strong className="mono" style={{ color: "#fca5a5" }}>
+                    {pointsSnapshot.redCount}
+                  </strong>{" "}
+                  red
+                  {pointsSnapshot.streakSec > 0 && (
+                    <>
+                      {" "}
+                      ·{" "}
+                      <strong
+                        className="mono"
+                        style={{ color: "var(--orange)" }}
+                      >
+                        {pointsSnapshot.streakSec}s streak
+                      </strong>
+                    </>
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="button ghost sm"
+                onClick={handleResetPoints}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                Reset Points
+              </button>
+            </div>
+
+            {pointsSnapshot.recentEvents.length > 0 ? (
+              <div
+                className="cluster"
+                style={{ gap: "8px", flexWrap: "wrap" }}
+                aria-label="Recent signal events"
+              >
+                {pointsSnapshot.recentEvents.map((ev) => {
+                  const isPos = ev.tone === "green";
+                  return (
+                    <span
+                      key={ev.id}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        padding: "3px 9px",
+                        borderRadius: "999px",
+                        fontSize: "0.75rem",
+                        background: isPos
+                          ? "rgba(34, 197, 94, 0.1)"
+                          : "rgba(239, 68, 68, 0.11)",
+                        color: isPos ? "#86efac" : "#fca5a5",
+                      }}
+                    >
+                      <strong className="mono">
+                        {ev.delta > 0 ? `+${ev.delta}` : ev.delta}
+                      </strong>
+                      <span>{ev.reason}</span>
+                    </span>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="small muted">
+                Hold steady posture, eye contact, and calm gestures to earn +5
+                points every 2 seconds (and +10 streak bonuses).
+              </p>
+            )}
+          </section>
         </div>
 
-        {/* Right Column: Overlay Toggles, 3-Second Calibration & Zero-Cost Micro-Drills */}
-        <div className="stack">
+        {/* FLAT OPEN SIDE RAIL: Hairline-separated Visual Guides, Calibration & Drills */}
+        <div className="mirror-lab-rail">
           {/* Interactive Overlay Layer Toggles */}
-          <section className="card stack-sm" aria-label="Overlay layers">
+          <section className="mirror-lab-section" aria-label="Overlay layers">
             <div className="between">
-              <h2 style={{ fontSize: "1.02rem", fontWeight: 600 }}>
-                Overlay Layers
+              <h2 style={{ fontSize: "0.96rem", fontWeight: 600 }}>
+                Visual Guides
               </h2>
-              <span className="small muted">Minimal HUD</span>
+              <span className="small muted">On / Off</span>
             </div>
-            <div className="stack-xs">
+            <div>
               {layerControls.map((layer) => {
                 const checked = toggles[layer.key];
                 return (
-                  <div
-                    key={layer.key}
-                    className="between"
-                    style={{
-                      padding: "10px 12px",
-                      borderRadius: "10px",
-                      background: "var(--surface-2)",
-                      border: "1px solid var(--border)",
-                      gap: "12px",
-                    }}
-                  >
+                  <div key={layer.key} className="mirror-lab-toggle-row">
                     <div>
-                      <div style={{ fontSize: "0.9rem", fontWeight: 500 }}>
+                      <div style={{ fontSize: "0.86rem", fontWeight: 600 }}>
                         {layer.label}
                       </div>
-                      <p className="muted small" style={{ fontSize: "0.78rem" }}>
+                      <p className="muted small" style={{ fontSize: "0.75rem" }}>
                         {layer.description}
                       </p>
                     </div>
@@ -952,13 +1129,11 @@ export function MirrorLabStudio({
                       onClick={() => toggleLayer(layer.key)}
                       style={{
                         position: "relative",
-                        width: "44px",
-                        height: "24px",
+                        width: "42px",
+                        height: "23px",
                         borderRadius: "999px",
-                        border: "1px solid rgba(148, 163, 184, 0.35)",
-                        background: checked
-                          ? "rgba(52, 211, 153, 0.85)"
-                          : "rgba(51, 65, 85, 0.85)",
+                        border: "1px solid var(--border-strong)",
+                        background: checked ? "#22c55e" : "var(--surface-3)",
                         cursor: "pointer",
                         flexShrink: 0,
                         transition: "background 160ms ease",
@@ -969,9 +1144,9 @@ export function MirrorLabStudio({
                         style={{
                           position: "absolute",
                           top: "2px",
-                          left: checked ? "22px" : "2px",
-                          width: "18px",
-                          height: "18px",
+                          left: checked ? "21px" : "2px",
+                          width: "17px",
+                          height: "17px",
                           borderRadius: "999px",
                           background: "#ffffff",
                           transition: "left 160ms ease",
@@ -985,27 +1160,25 @@ export function MirrorLabStudio({
           </section>
 
           {/* 3-Second Personal Baseline Calibration */}
-          <section className="card stack-sm" aria-label="Personal calibration">
-            <div className="between" style={{ gap: "10px" }}>
-              <div className="cluster" style={{ gap: "8px" }}>
+          <section
+            className="mirror-lab-section"
+            aria-label="Personal calibration"
+          >
+            <div className="between" style={{ gap: "8px" }}>
+              <div className="cluster" style={{ gap: "7px" }}>
                 <Crosshair
-                  size={16}
+                  size={15}
                   aria-hidden="true"
-                  style={{ color: "#34d399" }}
+                  style={{ color: "#22c55e" }}
                 />
-                <h2 style={{ fontSize: "1.02rem", fontWeight: 600 }}>
-                  3-Second Camera Calibration
+                <h2 style={{ fontSize: "0.96rem", fontWeight: 600 }}>
+                  Camera Calibration
                 </h2>
               </div>
               {calibration && (
                 <span
                   data-testid="calibration-saved-badge"
-                  className="badge"
-                  style={{
-                    background: "rgba(52, 211, 153, 0.14)",
-                    color: "#a7f3d0",
-                    borderColor: "rgba(52, 211, 153, 0.35)",
-                  }}
+                  className="badge success"
                 >
                   <CheckCircle2 size={12} aria-hidden="true" />
                   Baseline saved
@@ -1014,17 +1187,17 @@ export function MirrorLabStudio({
             </div>
 
             <p className="small muted">
-              Look directly at your webcam lens for 3 seconds so Mirror Lab
-              measures eye contact and posture relative to your natural setup.
+              Look straight at your camera for 3 seconds so posture and eye
+              signals match your desk height.
             </p>
 
             {calibratingUI.active && (
               <div
                 style={{
                   width: "100%",
-                  height: "6px",
+                  height: "5px",
                   borderRadius: "999px",
-                  background: "rgba(148, 163, 184, 0.2)",
+                  background: "var(--surface-3)",
                   overflow: "hidden",
                 }}
               >
@@ -1032,7 +1205,7 @@ export function MirrorLabStudio({
                   style={{
                     width: `${Math.round(calibratingUI.progress * 100)}%`,
                     height: "100%",
-                    background: "#34d399",
+                    background: "#22c55e",
                     transition: "width 120ms linear",
                   }}
                 />
@@ -1043,20 +1216,20 @@ export function MirrorLabStudio({
               <p
                 className="small"
                 role="status"
-                style={{ color: "#a7f3d0", fontSize: "0.82rem" }}
+                style={{ color: "#86efac", fontSize: "0.8rem" }}
               >
                 {calibratingUI.notice}
               </p>
             )}
 
-            <div className="cluster" style={{ gap: "10px", flexWrap: "wrap" }}>
+            <div className="cluster" style={{ gap: "8px", flexWrap: "wrap" }}>
               <button
                 type="button"
-                className="button"
+                className="button sm"
                 disabled={calibratingUI.active}
                 onClick={handleStartCalibration}
               >
-                <Crosshair size={15} aria-hidden="true" />
+                <Crosshair size={14} aria-hidden="true" />
                 {calibratingUI.active
                   ? `Calibrating... ${calibratingUI.countdownSec}`
                   : "Calibrate (3s)"}
@@ -1064,33 +1237,36 @@ export function MirrorLabStudio({
               {calibration && (
                 <button
                   type="button"
-                  className="button ghost"
+                  className="button ghost sm"
                   onClick={handleResetCalibration}
                 >
-                  <RotateCcw size={14} aria-hidden="true" />
+                  <RotateCcw size={13} aria-hidden="true" />
                   Reset Baseline
                 </button>
               )}
             </div>
           </section>
 
-          {/* Zero-Cost Micro-Drills Panel */}
-          <section className="card stack-sm" aria-label="Self-coaching micro-drills">
+          {/* Zero-Cost Micro-Drills Section */}
+          <section
+            className="mirror-lab-section"
+            aria-label="Self-coaching micro-drills"
+          >
             <div className="between" style={{ gap: "8px" }}>
-              <div className="cluster" style={{ gap: "8px" }}>
+              <div className="cluster" style={{ gap: "7px" }}>
                 <Timer
-                  size={16}
+                  size={15}
                   aria-hidden="true"
-                  style={{ color: "#34d399" }}
+                  style={{ color: "var(--orange)" }}
                 />
-                <h2 style={{ fontSize: "1.02rem", fontWeight: 600 }}>
-                  Zero-Cost Micro-Drills
+                <h2 style={{ fontSize: "0.96rem", fontWeight: 600 }}>
+                  Quick Warm-Up Drills
                 </h2>
               </div>
-              <span className="small muted">$0 API calls</span>
+              <span className="small muted">Free · Instant</span>
             </div>
 
-            <div className="stack-xs" role="radiogroup" aria-label="Select a micro-drill">
+            <div role="radiogroup" aria-label="Select a micro-drill">
               {DRILL_PRESETS.map((preset) => {
                 const selected = preset.id === selectedDrillId;
                 return (
@@ -1099,23 +1275,13 @@ export function MirrorLabStudio({
                     type="button"
                     role="radio"
                     aria-checked={selected}
+                    className={
+                      "mirror-lab-drill-btn" + (selected ? " is-selected" : "")
+                    }
                     onClick={() => handleSelectDrill(preset.id)}
-                    style={{
-                      textAlign: "left",
-                      padding: "10px 12px",
-                      borderRadius: "10px",
-                      cursor: "pointer",
-                      background: selected
-                        ? "rgba(52, 211, 153, 0.12)"
-                        : "var(--surface-2)",
-                      border: selected
-                        ? "1px solid rgba(52, 211, 153, 0.45)"
-                        : "1px solid var(--border)",
-                      color: "inherit",
-                    }}
                   >
                     <div className="between" style={{ gap: "8px" }}>
-                      <strong style={{ fontSize: "0.88rem" }}>
+                      <strong style={{ fontSize: "0.84rem" }}>
                         {preset.title}
                       </strong>
                       <span className="mono small muted">
@@ -1124,7 +1290,7 @@ export function MirrorLabStudio({
                     </div>
                     <p
                       className="muted small"
-                      style={{ marginTop: "3px", fontSize: "0.78rem" }}
+                      style={{ marginTop: "2px", fontSize: "0.75rem" }}
                     >
                       {preset.subtitle}
                     </p>
@@ -1134,92 +1300,92 @@ export function MirrorLabStudio({
             </div>
 
             <div
-              className="inset stack-xs"
+              className="stack-xs"
               style={{
-                padding: "12px",
-                borderRadius: "10px",
-                background: "var(--surface-2)",
-                border: "1px solid var(--border)",
+                paddingTop: "10px",
+                borderTop: "1px solid var(--border)",
               }}
             >
               <div className="between">
-                <span className="small muted">Drill prompt</span>
+                <span className="small muted">Speaking prompt</span>
                 <span
                   className="mono"
                   data-testid="drill-timer"
-                  style={{ fontSize: "1.05rem", fontWeight: 600 }}
+                  style={{ fontSize: "1rem", fontWeight: 700 }}
                 >
                   {formatTimer(drillRemainingMs)}
                 </span>
               </div>
-              <p className="small" style={{ lineHeight: 1.45 }}>
+              <p className="small" style={{ lineHeight: 1.42 }}>
                 {selectedPreset.prompt}
               </p>
-              <div className="cluster" style={{ gap: "10px", marginTop: "4px" }}>
+              <div className="cluster" style={{ gap: "8px", marginTop: "4px" }}>
                 {!drillActive ? (
                   <button
                     type="button"
-                    className="button"
+                    className="button sm"
                     onClick={handleStartDrill}
                   >
-                    <Play size={14} aria-hidden="true" />
+                    <Play size={13} aria-hidden="true" />
                     Start Drill
                   </button>
                 ) : (
                   <button
                     type="button"
-                    className="button secondary"
+                    className="button secondary sm"
                     onClick={handleFinishDrill}
                   >
-                    <Square size={14} aria-hidden="true" />
+                    <Square size={13} aria-hidden="true" />
                     Finish &amp; Score
                   </button>
                 )}
                 {drillActive && (
                   <span className="small muted">
-                    Tracking live ({Math.round(drillElapsedMs / 1000)}s elapsed)
+                    {Math.round(drillElapsedMs / 1000)}s elapsed
                   </span>
                 )}
               </div>
             </div>
 
-            {/* Instant Local Drill Scorecard */}
+            {/* Instant Local Drill Scorecard (sole subtle focal card when complete) */}
             {drillResult && (
               <div
                 className="card stack-sm"
                 data-testid="drill-scorecard"
                 style={{
                   padding: "14px",
-                  borderColor: "rgba(52, 211, 153, 0.4)",
-                  background: "rgba(16, 185, 129, 0.08)",
+                  borderColor: "rgba(34, 197, 94, 0.45)",
+                  background: "rgba(34, 197, 94, 0.07)",
                 }}
               >
                 <div className="between">
-                  <strong style={{ fontSize: "0.95rem", color: "#a7f3d0" }}>
-                    Local Drill Scorecard
+                  <strong style={{ fontSize: "0.92rem", color: "#86efac" }}>
+                    Drill Scorecard
                   </strong>
-                  <span className="small muted">
-                    {Math.max(1, Math.round(drillResult.elapsedMs / 1000))}s
-                    recorded
+                  <span
+                    className="mono small"
+                    style={{ color: "var(--orange)" }}
+                  >
+                    +{drillResult.pointsEarned} pts
                   </span>
                 </div>
 
-                <div className="grid-3" style={{ gap: "10px" }}>
+                <div className="grid-3" style={{ gap: "8px" }}>
                   <div className="stack-xs">
                     <span className="small muted">Eye-aligned</span>
-                    <strong className="mono" style={{ fontSize: "1.15rem" }}>
+                    <strong className="mono" style={{ fontSize: "1.05rem" }}>
                       {drillResult.eyeAlignedPct}%
                     </strong>
                   </div>
                   <div className="stack-xs">
                     <span className="small muted">Posture-aligned</span>
-                    <strong className="mono" style={{ fontSize: "1.15rem" }}>
+                    <strong className="mono" style={{ fontSize: "1.05rem" }}>
                       {drillResult.postureAlignedPct}%
                     </strong>
                   </div>
                   <div className="stack-xs">
                     <span className="small muted">Calm stability</span>
-                    <strong className="mono" style={{ fontSize: "1.15rem" }}>
+                    <strong className="mono" style={{ fontSize: "1.05rem" }}>
                       {drillResult.calmStabilityScore}/100
                     </strong>
                   </div>
@@ -1229,11 +1395,11 @@ export function MirrorLabStudio({
 
                 <button
                   type="button"
-                  className="button"
+                  className="button accent sm"
                   onClick={handleSaveAndGoToInterview}
                 >
                   Save Calibration &amp; Go to Interview
-                  <ArrowRight size={15} aria-hidden="true" />
+                  <ArrowRight size={14} aria-hidden="true" />
                 </button>
               </div>
             )}

@@ -81,9 +81,9 @@ function buildState(scenario: "steady" | "gaze_drift" | "slouch" | "hand_near_fa
 }
 
 describe("Mirror Lab Phase 3 — Coaching Canvas Overlay Renderer", () => {
-  it("maps coaching states to calm emerald/amber/slate palettes (never harsh red)", () => {
-    expect(getCoachingPalette("aligned").stroke).toContain("52, 211, 153");
-    expect(getCoachingPalette("drifting").stroke).toContain("251, 191, 36");
+  it("maps coaching states to clear green/red/slate signal palettes", () => {
+    expect(getCoachingPalette("aligned").stroke).toContain("34, 197, 94");
+    expect(getCoachingPalette("drifting").stroke).toContain("239, 68, 68");
     expect(getCoachingPalette("low_confidence").stroke).toContain("148, 163, 184");
   });
 
@@ -134,7 +134,7 @@ describe("Mirror Lab Phase 3 — Coaching Canvas Overlay Renderer", () => {
     });
     expect(planHands.drawHands).toBe(true);
     expect(planHands.showHandHalo).toBe(true);
-    expect(planHands.handsPalette.stroke).toContain("251, 191, 36");
+    expect(planHands.handsPalette.stroke).toContain("239, 68, 68");
   });
 
   it("mirrors geometry horizontally while keeping text labels strictly unmirrored", () => {

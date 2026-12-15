@@ -9,6 +9,7 @@ import {
   LEFT_IRIS_INDEX,
   POSE_INDEX,
   PostureTracker,
+  PresencePointsTracker,
   RIGHT_IRIS_INDEX,
   clearCalibration,
   computeBlendshapeGazeVector,
@@ -453,6 +454,54 @@ describe("Mirror Lab Phase 1 — Debounced Coaching State Machine & Drills", () 
     expect(result.eyeAlignedPct).toBe(100);
     expect(result.postureAlignedPct).toBe(100);
     expect(result.calmStabilityScore).toBeGreaterThanOrEqual(95);
+    expect(result.pointsEarned).toBeGreaterThan(0);
+  });
+
+  it("detects rapid eye movement and tracks green/red presence points cleanly", () => {
+    const gazeTracker = new GazeTracker({ emaAlpha: 1 });
+    const postureTracker = new PostureTracker();
+    const sm = new CoachingStateMachine({ debounceMs: 2500, recoveryMs: 400 });
+    const points = new PresencePointsTracker();
+
+    const upright = postureTracker.update(makePoseFrame(), 0);
+    let lastGaze = gazeTracker.update(makeFaceFrame(), null, 0);
+    let state = sm.update(0, lastGaze, upright);
+    points.update(0, state);
+
+    // 6.5s of steady green posture + eyes + hands earns points + streak bonus.
+    for (let t = 500; t <= 6500; t += 500) {
+      lastGaze = gazeTracker.update(makeFaceFrame(), null, t);
+      state = sm.update(t, lastGaze, upright);
+      points.update(t, state);
+    }
+    const greenSnap = points.getSnapshot();
+    expect(greenSnap.points).toBeGreaterThanOrEqual(45);
+    expect(greenSnap.greenCount).toBeGreaterThan(0);
+    expect(greenSnap.redCount).toBe(0);
+
+    // Rapid left-right eye darting triggers rapidEyeMovement and a red point deduction.
+    let rapidDetected = false;
+    for (let t = 6700; t <= 8500; t += 200) {
+      const side = Math.floor(t / 200) % 2 === 0 ? 0.8 : -0.8;
+      lastGaze = gazeTracker.update(
+        makeFaceFrame({
+          blendshapes: {
+            eyeLookInLeft: Math.max(0, side),
+            eyeLookOutLeft: Math.max(0, -side),
+            eyeLookOutRight: Math.max(0, side),
+            eyeLookInRight: Math.max(0, -side),
+          },
+        }),
+        null,
+        t,
+      );
+      if (lastGaze.rapidEyeMovement) rapidDetected = true;
+      state = sm.update(t, lastGaze, upright);
+      points.update(t, state);
+    }
+    expect(rapidDetected).toBe(true);
+    expect(state.eyeContact.status).toBe("drifting");
+    expect(points.getSnapshot().redCount).toBeGreaterThan(0);
   });
 });
 

@@ -21,9 +21,9 @@ export type OverlayPalette = {
 };
 
 /**
- * Calm, non-punitive color mapping:
- * - aligned -> soft emerald
- * - drifting -> calm soft amber (never harsh red)
+ * Clear visual signal color mapping:
+ * - aligned -> unmistakable Green (correct posture, steady eye contact, calm hands)
+ * - drifting -> unmistakable Red (incorrect posture, eyes moving too quickly / looking away, restless hands)
  * - low_confidence / inactive -> muted slate
  */
 export function getCoachingPalette(
@@ -32,17 +32,17 @@ export function getCoachingPalette(
   switch (status) {
     case "aligned":
       return {
-        stroke: "rgba(52, 211, 153, 0.92)", // emerald-400
-        softFill: "rgba(52, 211, 153, 0.16)",
-        glow: "rgba(16, 185, 129, 0.35)",
-        label: "#a7f3d0",
+        stroke: "rgba(34, 197, 94, 0.94)", // green-500
+        softFill: "rgba(34, 197, 94, 0.16)",
+        glow: "rgba(34, 197, 94, 0.36)",
+        label: "#86efac",
       };
     case "drifting":
       return {
-        stroke: "rgba(251, 191, 36, 0.94)", // amber-400
-        softFill: "rgba(251, 191, 36, 0.18)",
-        glow: "rgba(245, 158, 11, 0.34)",
-        label: "#fde68a",
+        stroke: "rgba(239, 68, 68, 0.95)", // red-500
+        softFill: "rgba(239, 68, 68, 0.18)",
+        glow: "rgba(239, 68, 68, 0.36)",
+        label: "#fca5a5",
       };
     case "low_confidence":
       return {
@@ -218,7 +218,9 @@ export function resolveOverlayDrawPlan(
   if (drawGaze && input.coaching.eyeContact.status === "low_confidence") {
     statusLabel = "Low light / glare";
   } else if (drawGaze && input.coaching.eyeContact.status === "drifting") {
-    statusLabel = "Return gaze to lens";
+    statusLabel = input.gaze.rapidEyeMovement
+      ? "Eyes moving too fast"
+      : "Return gaze to lens";
   }
 
   return {

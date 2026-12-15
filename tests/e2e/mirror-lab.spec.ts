@@ -32,10 +32,34 @@ test("Mirror Lab runs calibration, layer toggles, micro-drills, and stays strict
       practice.getByText(/gaze accuracy can vary with glasses or lighting/i),
     ).toBeVisible();
 
-    // Verify simulated feed drives calm status pills cleanly with zero LLM calls.
+    // Verify prominent camera display (wider than half the viewport on desktop) & live green signals + points.
+    const canvasBox = await practice
+      .getByTestId("mirror-lab-canvas")
+      .boundingBox();
+    expect(canvasBox?.width ?? 0).toBeGreaterThan(640);
+
     await expect(
       practice.getByTestId("status-pill-eye").getByText("Aligned"),
     ).toBeVisible({ timeout: 10_000 });
+    await expect(practice.getByTestId("presence-points-panel")).toBeVisible();
+    await expect
+      .poll(async () => {
+        const txt = await practice
+          .getByTestId("presence-points")
+          .textContent();
+        return Number.parseInt(txt ?? "0", 10);
+      })
+      .toBeGreaterThan(0);
+
+    // Trigger Fast Eyes (Red) scenario and confirm red signal appears, then restore Steady (Green).
+    await practice.getByRole("button", { name: "Fast Eyes (Red)" }).click();
+    await expect(
+      practice.getByTestId("status-pill-eye").getByText("Needs fix"),
+    ).toBeVisible({ timeout: 8_000 });
+    await practice.getByRole("button", { name: "Steady (Green)" }).click();
+    await expect(
+      practice.getByTestId("status-pill-eye").getByText("Aligned"),
+    ).toBeVisible({ timeout: 8_000 });
 
     // 2. Run the 3-second calibration flow and confirm baseline is saved.
     await practice.getByRole("button", { name: /Calibrate \(3s\)/ }).click();

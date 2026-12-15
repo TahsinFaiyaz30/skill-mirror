@@ -18,13 +18,22 @@ export function SkeletonList({
   label?: string;
 }) {
   return (
-    <div className="stack-sm" role="status" aria-label={label}>
+    <div
+      className="stack-xs"
+      role="status"
+      aria-label={label}
+      style={{ borderTop: "1px solid var(--border)" }}
+    >
       <span className="sr-only">{label}</span>
       {Array.from({ length: rows }).map((_, i) => (
         <div
           key={i}
-          className="card between"
-          style={{ padding: "14px 16px", gap: "16px" }}
+          className="between"
+          style={{
+            padding: "14px 0",
+            gap: "16px",
+            borderBottom: "1px solid var(--border)",
+          }}
           aria-hidden="true"
         >
           <div className="stack-xs" style={{ flex: 1 }}>
@@ -58,10 +67,10 @@ export function SkeletonTable({
 }) {
   return (
     <div
-      className="card stack-sm"
+      className="stack-xs"
       role="status"
       aria-label={label}
-      style={{ padding: "16px" }}
+      style={{ borderTop: "1px solid var(--border)" }}
     >
       <span className="sr-only">{label}</span>
       {Array.from({ length: rows }).map((_, rowIdx) => (
@@ -136,7 +145,7 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="card stack center empty-state">
+    <div className="stack center empty-state">
       {icon && <span className="empty-icon">{icon}</span>}
       <h2>{title}</h2>
       <p className="muted" style={{ maxWidth: "460px" }}>
