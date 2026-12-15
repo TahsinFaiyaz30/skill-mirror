@@ -2,16 +2,22 @@ import { asc, eq } from "drizzle-orm";
 import { requireSessionAccess } from "@/lib/auth/guards";
 import { REPORT_LEASE_MS } from "@/lib/config/constants";
 import type { Database } from "@/lib/db";
-import { events, reports, type SessionRow } from "@/lib/db/schema";
+import {
+  events,
+  interviewSessions,
+  reports,
+  type SessionRow,
+} from "@/lib/db/schema";
 import { signedURL } from "@/lib/supabase/storage";
 import { filterForCandidate } from "@/lib/report/filterForCandidate";
 import { processInterview } from "@/lib/report/pipeline";
+import { enqueueInterviewProcessing } from "@/lib/jobs/orchestrator";
 import { fail, json, route, type Params } from "@/lib/utils/http";
 import type { Playback } from "@/types/interview";
 import { owner } from "./session";
 import { captureFiles } from "@/lib/recording/captures";
 
-export const processRoute = route(async (_request, context: Params<"id">) => {
+export const processRoute = route(async (request, context: Params<"id">) => {
   const { session, database } = await requireSessionAccess(
     (await context.params).id,
     owner,
@@ -20,8 +26,48 @@ export const processRoute = route(async (_request, context: Params<"id">) => {
     return json({ status: "completed", progress: 100, step: "finalize" });
   if (!["ended", "processing", "failed"].includes(session.status))
     fail("CONFLICT", "End the interview before processing.");
-  const { busy, ...result } = await processInterview(database, session);
-  return json(result, busy ? 202 : 200);
+  const url = new URL(request.url);
+  if (url.searchParams.get("sync") === "1") {
+    const { busy, ...result } = await processInterview(database, session);
+    return json(result, busy ? 202 : 200);
+  }
+  const now = new Date();
+  await database.transaction(async (tx) => {
+    await tx
+      .update(interviewSessions)
+      .set({
+        status: "processing",
+        error: null,
+        processingError: null,
+        processingStartedAt: session.processingStartedAt ?? now,
+      })
+      .where(eq(interviewSessions.id, session.id));
+    await tx
+      .insert(reports)
+      .values({ sessionId: session.id, status: "queued" })
+      .onConflictDoNothing();
+    if (session.status === "failed") {
+      await tx
+        .update(reports)
+        .set({ status: "queued", error: null, updatedAt: now })
+        .where(eq(reports.sessionId, session.id));
+    }
+  });
+  const job = await enqueueInterviewProcessing(session.id, { database });
+  const [report] = await database
+    .select()
+    .from(reports)
+    .where(eq(reports.sessionId, session.id));
+  return json(
+    {
+      status: "processing",
+      progress: report?.progress ?? 0,
+      step: report?.step ?? "verify_media",
+      jobId: job.jobId,
+      driver: job.driver,
+    },
+    202,
+  );
 });
 export const statusRoute = route(async (_request, context: Params<"id">) => {
   const { session, database } = await requireSessionAccess(
@@ -36,7 +82,9 @@ export const statusRoute = route(async (_request, context: Params<"id">) => {
     reportStatus: report?.status ?? null,
     progress: report?.progress ?? 0,
     step: report?.step ?? null,
-    error: report?.error ?? session.error,
+    error: report?.error ?? session.processingError ?? session.error,
+    processingStartedAt: session.processingStartedAt?.toISOString() ?? null,
+    completedAt: session.completedAt?.toISOString() ?? null,
     retryAfterMs:
       report?.status === "running"
         ? Math.max(0, report.updatedAt.getTime() + REPORT_LEASE_MS - Date.now())
@@ -87,6 +135,12 @@ export async function playbackLinks(
       (!candidate ||
         (e.category !== "integrity" && e.category !== "live_vision")),
   );
+  const deductionSnapshotRows = (session.visionDeductions ?? []).filter(
+    (d) =>
+      d.snapshotPath &&
+      (!candidate ||
+        (d.type !== "face_missing" && d.type !== "multiple_faces")),
+  );
   const [urls, landmarkLinks, snapshots] = await Promise.all([
     Promise.all(
       (media.videoSegments ?? [])
@@ -107,15 +161,22 @@ export async function playbackLinks(
         ),
     policy === "off"
       ? []
-      : Promise.all(
-          snapshotRows.map(
+      : Promise.all([
+          ...snapshotRows.map(
             async (event) =>
               [
                 event.id,
                 await signedURL("artifacts", event.snapshotPath!),
               ] as const,
           ),
-        ),
+          ...deductionSnapshotRows.map(
+            async (deduction) =>
+              [
+                deduction.id,
+                await signedURL("artifacts", deduction.snapshotPath!),
+              ] as const,
+          ),
+        ]),
   ]);
   const [landmarksUrl = null, ...additionalLandmarksUrls] =
     landmarkLinks.flatMap((url) => (url ? [url] : []));

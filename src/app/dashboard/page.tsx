@@ -7,7 +7,10 @@ export default async function Page() {
   const profile = user && (await getProfile(user.id));
   return (
     <Shell>
-      <Dashboard firstName={profile?.fullName.trim().split(/\s+/)[0] ?? ""} />
+      <Dashboard
+        firstName={profile?.fullName.trim().split(/\s+/)[0] ?? ""}
+        userId={user?.id ?? null}
+      />
     </Shell>
   );
 }

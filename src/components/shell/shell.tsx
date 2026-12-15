@@ -21,6 +21,9 @@ export async function Shell({
     profile?.intent === "hiring" && membership ? "/hiring" : "/dashboard";
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        Skip to main content
+      </a>
       <AppNav
         name={profile?.fullName ?? ""}
         email={user.email ?? ""}
@@ -33,7 +36,7 @@ export async function Shell({
         }
         company={company}
       />
-      <main className="app-main">
+      <main id="main-content" className="app-main">
         <div className="container page">{children}</div>
       </main>
       <Footer01 authenticated homeHref={homeHref} hasOrg={Boolean(membership)} />

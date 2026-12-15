@@ -70,6 +70,12 @@ export function goldenFixture(policy: NonverbalPolicy) {
     media: {},
     consent: null,
     error: null,
+    processingError: null,
+    processingStartedAt: null,
+    completedAt: null,
+    integrityTelemetry: null,
+    integrityFlags: null,
+    visionDeductions: [],
     createdAt: new Date(0),
   };
   const baseline: Baseline = {

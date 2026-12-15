@@ -2,6 +2,7 @@ import type { Directive, VoiceName } from "@/types/interview";
 import { pcm16 } from "@/lib/audio/engine";
 import type { PlaybackBus } from "@/lib/audio/playback";
 import { requestJSON } from "@/lib/utils/client";
+import { splitIntoSentences } from "@/lib/strategist/asyncElo";
 import type { InterviewerClient, LiveListener } from "./directives";
 
 export function wav(samples: Int16Array, rate = 16000) {
@@ -73,30 +74,49 @@ export class PipelineInterviewerClient implements InterviewerClient {
       this.useEnergy = true;
     }
   }
+  private async fetchSentenceAudio(sentence: string): Promise<ArrayBuffer> {
+    const response = await fetch("/api/pipeline/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sessionId: this.id,
+        text: sentence,
+        voiceName: this.voice,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) throw new Error("Interview audio is unavailable.");
+    return response.arrayBuffer();
+  }
   private async speaking(text: string) {
     const generation = ++this.generation;
+    const sentences = splitIntoSentences(text);
+    if (!sentences.length) return;
     try {
-      const response = await fetch("/api/pipeline/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: this.id,
-          text,
-          voiceName: this.voice,
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!response.ok) throw new Error("Interview audio is unavailable.");
-      const audio = await response.arrayBuffer();
-      if (this.closed || generation !== this.generation) return;
-      await this.playback.playWav(audio);
+      // Sentence-level streaming TTS: prefetch sentence i+1 while playing sentence i.
+      let nextAudio: Promise<ArrayBuffer> | null = this.fetchSentenceAudio(
+        sentences[0],
+      );
+      let announced = false;
+      for (let i = 0; i < sentences.length; i++) {
+        const audio = await nextAudio!;
+        if (this.closed || generation !== this.generation) return;
+        nextAudio =
+          i + 1 < sentences.length
+            ? this.fetchSentenceAudio(sentences[i + 1])
+            : null;
+        if (!announced) {
+          announced = true;
+          this.emit({ type: "speechStarted" });
+        }
+        await this.playback.playWav(audio);
+      }
     } catch {
       if (!this.closed && generation === this.generation)
         this.emit({ type: "speechUnavailable" });
       return;
     }
     if (this.closed || generation !== this.generation) return;
-    this.emit({ type: "speechStarted" });
     this.emit({ type: "outputTranscript", text });
     this.emit({ type: "modelTurnComplete" });
   }

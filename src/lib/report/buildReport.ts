@@ -10,6 +10,7 @@ import type {
 } from "@/types/report";
 import { alignWords } from "./align";
 import { integrityOnly } from "@/lib/vision/integrity";
+import { applyHiringSafeScoring } from "@/lib/hiring/compliance";
 import { keyMomentCandidates, reportTimeline } from "./keyMoments";
 import {
   aggregateDelivery,
@@ -101,8 +102,12 @@ export function buildReport(
   events: SessionEvent[],
   track: WordTrack | null,
   segments: (typeof transcriptSegments.$inferSelect)[],
+  options: { hiringSafeMode?: boolean } = {},
 ) {
-  const policy = session.config.evaluation.nonverbalPolicy;
+  const hiringSafeMode = Boolean(options.hiringSafeMode);
+  const policy = hiringSafeMode
+    ? "off"
+    : session.config.evaluation.nonverbalPolicy;
   turns = turns.map((turn) =>
     turn.scores?.scoringFailed
       ? { ...turn, scores: null, scoreTotal: null }
@@ -122,16 +127,29 @@ export function buildReport(
   const technical = technicalResults(session, turns);
   const pressure = pressureTurns(turns, technical.competencies);
   const soft = softSkills(policy, turns, delivery, baseline.fields, pressure);
-  const components = {
+  const rawComponents = {
     technical: technical.score,
     behavioral: meanComponent(turns, "behavioral"),
     cv: meanComponent(turns, "cv_deep_dive"),
     soft: soft.score,
   };
-  const { score, effectiveWeights } = overallScore(
-    components,
-    session.config.evaluation.weights,
-  );
+  const scoredResult = hiringSafeMode
+    ? (() => {
+        const safe = applyHiringSafeScoring(
+          rawComponents,
+          session.config.evaluation.weights,
+        );
+        return {
+          score: safe.overallScore,
+          effectiveWeights: safe.effectiveWeights,
+          components: safe.components,
+        };
+      })()
+    : {
+        ...overallScore(rawComponents, session.config.evaluation.weights),
+        components: rawComponents,
+      };
+  const { score, effectiveWeights, components } = scoredResult;
   const integrity = calculateIntegrity(events);
   const ceilings = technical.competencies
     .filter((c) => !c.notAssessed)
@@ -241,6 +259,7 @@ export function buildReport(
     })),
     stats: statRows(delivery, baseline.fields, policy),
     integrity,
+    ...(hiringSafeMode ? { hiringSafeMode: true } : {}),
     practicePlan: [],
     summaryLists: { strengths: [], growthAreas: [] },
     eligibility: certificateEligibility(

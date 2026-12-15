@@ -167,4 +167,90 @@ describe("Postgres row level security", () => {
     );
     expect(check.rows.map((r) => r.length_minutes)).toEqual([2, 2]);
   });
+
+  it("enforces RLS and column protections on v2 schema additions (0009 migration)", async () => {
+    // 1. Opening v2 flags default cleanly and are readable by org members only
+    const openingRow = await asUser(
+      owner,
+      "SELECT hiring_safe_mode, blind_review_enabled, webhook_url FROM openings WHERE id=$1",
+      [opening],
+    );
+    expect(openingRow.rows).toEqual([
+      {
+        hiring_safe_mode: false,
+        blind_review_enabled: false,
+        webhook_url: null,
+      },
+    ]);
+
+    // 2. Processing metadata columns are readable by owner/candidate while integrity & vision_deductions remain restricted
+    const procCols = await asUser(
+      candidate,
+      "SELECT processing_error, processing_started_at, completed_at FROM interview_sessions WHERE id=$1",
+      [practice],
+    );
+    expect(procCols.rows).toHaveLength(1);
+    for (const hiddenCol of [
+      "integrity_telemetry",
+      "integrity_flags",
+      "vision_deductions",
+    ]) {
+      await expect(
+        asUser(
+          candidate,
+          `SELECT ${hiddenCol} FROM interview_sessions WHERE id=$1`,
+          [company],
+        ),
+      ).rejects.toThrow(/permission denied/i);
+    }
+
+    // 3. audio_chunks enforces session ownership/org membership and blocks direct client writes
+    await pg.query(
+      "INSERT INTO audio_chunks(session_id,chunk_index,storage_path,start_ms,end_ms,duration_ms,bytes,status) VALUES ($1,0,$2,0,30000,30000,1024,'uploaded')",
+      [company, candidate + "/" + company + "/audio/chunk-000.webm"],
+    );
+    expect(
+      (await asUser(candidate, "SELECT chunk_index FROM audio_chunks")).rows,
+    ).toEqual([{ chunk_index: 0 }]);
+    expect(
+      (await asUser(owner, "SELECT chunk_index FROM audio_chunks")).rows,
+    ).toEqual([{ chunk_index: 0 }]);
+    expect(
+      (await asUser(outsider, "SELECT chunk_index FROM audio_chunks")).rows,
+    ).toEqual([]);
+    await expect(
+      asUser(
+        candidate,
+        "INSERT INTO audio_chunks(session_id,chunk_index,storage_path) VALUES ($1,1,'x')",
+        [company],
+      ),
+    ).rejects.toThrow(/permission denied/i);
+
+    // 4. webhook_deliveries and org_api_keys enforce org membership and hide key_hash
+    await pg.query(
+      "INSERT INTO webhook_deliveries(org_id,opening_id,session_id,event_type,target_url,payload) VALUES ($1,$2,$3,'interview.completed','https://hooks.example.test','{}')",
+      [org, opening, company],
+    );
+    expect(
+      (await asUser(owner, "SELECT event_type FROM webhook_deliveries")).rows,
+    ).toEqual([{ event_type: "interview.completed" }]);
+    expect(
+      (await asUser(candidate, "SELECT event_type FROM webhook_deliveries"))
+        .rows,
+    ).toEqual([]);
+
+    await pg.query(
+      "INSERT INTO org_api_keys(org_id,name,key_prefix,key_hash) VALUES ($1,'ATS Key','sm_live_','hash-secret-123')",
+      [org],
+    );
+    expect(
+      (await asUser(owner, "SELECT name, key_prefix FROM org_api_keys")).rows,
+    ).toEqual([{ name: "ATS Key", key_prefix: "sm_live_" }]);
+    expect(
+      (await asUser(outsider, "SELECT name FROM org_api_keys")).rows,
+    ).toEqual([]);
+    await expect(
+      asUser(owner, "SELECT key_hash FROM org_api_keys"),
+    ).rejects.toThrow(/permission denied/i);
+  });
 });

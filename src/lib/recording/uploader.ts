@@ -4,6 +4,7 @@ import type { SessionMedia } from "@/types/interview";
 export type UploadKind =
   | "video_segment"
   | "mic_audio"
+  | "audio_chunk"
   | "timeline"
   | "landmarks"
   | "pitch"
@@ -87,7 +88,9 @@ export class Uploader {
               },
             );
             const bucket =
-              job.kind === "video_segment" || job.kind === "mic_audio"
+              job.kind === "video_segment" ||
+              job.kind === "mic_audio" ||
+              job.kind === "audio_chunk"
                 ? "recordings"
                 : "artifacts";
             await uploadFile(bucket, signed, job.blob, job.blob.type);

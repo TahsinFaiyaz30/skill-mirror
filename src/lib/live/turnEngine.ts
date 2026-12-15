@@ -5,11 +5,13 @@ import type {
   Baseline,
   Directive,
   EndReason,
+  IntegrityTelemetry,
   MetricState,
   SessionEvent,
   SessionMedia,
   SessionPublic,
   StrategistInput,
+  VisionDeduction,
 } from "@/types/interview";
 import type { LiveStage } from "@/stores/liveStore";
 import { createLiveStore } from "@/stores/liveStore";
@@ -24,10 +26,18 @@ import {
   summarizeVision,
 } from "@/lib/vision/aggregator";
 import { EventDetector, makeEvent, perTurnEvents } from "@/lib/vision/events";
+import {
+  captureCompressedFreezeFrame,
+  VisionDeductionTracker,
+} from "@/lib/vision/deductions";
 import { preloadVision, VisionEngine } from "@/lib/vision/engine";
 import { writeLandmarkLog } from "@/lib/vision/landmarkLog";
 import { FacePresence, integrityOnly } from "@/lib/vision/integrity";
 import { MicRecorder } from "@/lib/recording/micRecorder";
+import {
+  ChunkedAudioRecorder,
+  DEFAULT_AUDIO_CHUNK_MS,
+} from "@/lib/recording/chunkedAudio";
 import { SegmentRecorder } from "@/lib/recording/segmentRecorder";
 import { SEGMENTS_PER_CAPTURE } from "@/lib/recording/captures";
 import { SnapshotRing } from "@/lib/recording/snapshotRing";
@@ -69,6 +79,8 @@ type PendingEnd = {
   durationMs: number;
   baseline: Baseline | null;
   media: SessionMedia;
+  visionDeductions?: VisionDeduction[];
+  integrityTelemetry?: IntegrityTelemetry;
 };
 export const pendingEndKey = (id: string) => "skill-mirror:end:" + id;
 const stageCode: Partial<Record<LiveStage, MetricState>> = {
@@ -100,6 +112,7 @@ export class TurnEngine {
   private vision: VisionEngine | null = null;
   private videoRecorder: SegmentRecorder | null = null;
   private micRecorder: MicRecorder | null = null;
+  private chunkedAudio: ChunkedAudioRecorder | null = null;
   private mix: Awaited<ReturnType<typeof mixedRecordingStream>> | null = null;
   private timer?: ReturnType<typeof setInterval>;
   private perfZero: number | null = null;
@@ -112,6 +125,37 @@ export class TurnEngine {
   private readonly detector = new EventDetector((event) =>
     this.addEvent(event),
   );
+  private readonly deductions = new VisionDeductionTracker({
+    callbacks: {
+      onThresholdReached: ({ id }) => {
+        if (this.integrityOnlyMode) return;
+        const video = mediaSession.video;
+        if (!video) return;
+        void (async () => {
+          const jpeg = await captureCompressedFreezeFrame(
+            video,
+            C.DEDUCTION_JPEG_QUALITY,
+          );
+          if (!jpeg) return;
+          const path = `${this.data.session.id}/snapshots/${id}.jpg`;
+          this.deductions.attachSnapshot(id, path);
+          try {
+            uploader.push({
+              sessionId: this.sid,
+              kind: "snapshot",
+              eventId: id,
+              blob: jpeg,
+              commit: (uploadedPath) => {
+                this.deductions.attachSnapshot(id, uploadedPath);
+              },
+            });
+          } catch {
+            /* Snapshot upload is best-effort */
+          }
+        })();
+      },
+    },
+  });
   private readonly snapshots = new SnapshotRing();
   private readonly pending = new Map<string, SessionEvent>();
   private transcripts: TranscriptItem[] = [];
@@ -142,6 +186,20 @@ export class TurnEngine {
   private hidden: number | null = null;
   private blur: number | null = null;
   private hiddenSpan: { start: number; end: number } | null = null;
+  private readonly integrityTelemetry: IntegrityTelemetry = {
+    tabSwitchTimestamps: [],
+    focusLossCount: 0,
+    totalHiddenMs: 0,
+    pasteCount: 0,
+    events: [],
+    turnLatencies: [],
+  };
+  private lastIntegrityTs = 0;
+  private monotonicIntegrityTime() {
+    const t = Math.max(0, this.clock());
+    this.lastIntegrityTs = Math.max(this.lastIntegrityTs, t);
+    return this.lastIntegrityTs;
+  }
   private deviceAt: number | null = null;
   private disconnectedTrack: MediaStreamTrack | null = null;
 
@@ -271,6 +329,7 @@ export class TurnEngine {
               : undefined,
             calibration: () => mediaSession.calibration,
             clock: this.clock,
+            targetFps: C.LIVE_VISION_FPS_TARGET,
             context: () => ({
               state: stageCode[this.stage] ?? "X",
               turnIdx: this.turn?.directive.turnIdx ?? null,
@@ -279,6 +338,9 @@ export class TurnEngine {
               if (frame.tMs >= 0) {
                 this.aggregate.addFrame(frame);
                 this.detector.update(frame);
+                if (!this.integrityOnlyMode) {
+                  this.deductions.update(frame);
+                }
               }
             },
             onTier: (tier) => {
@@ -355,8 +417,36 @@ export class TurnEngine {
         this.captureIndex * SEGMENTS_PER_CAPTURE,
       );
       this.micRecorder = new MicRecorder(this.mix.microphone, this.clock);
+      this.chunkedAudio = new ChunkedAudioRecorder(
+        this.mix.microphone,
+        this.clock,
+        (chunk) => {
+          uploader.push({
+            sessionId: this.sid,
+            kind: "audio_chunk",
+            captureIndex: this.captureIndex,
+            index: chunk.chunkIndex,
+            blob: chunk.blob,
+            commit: async (path, bytes) => {
+              await send(this.base + "/audio-chunks", "POST", {
+                chunkIndex: chunk.chunkIndex,
+                storagePath: path,
+                startMs: chunk.startMs,
+                endMs: chunk.endMs,
+                durationMs: chunk.durationMs,
+                bytes,
+                turnIdx: chunk.turnIdx,
+                status: "uploaded",
+                captureIndex: this.captureIndex,
+              });
+            },
+          });
+        },
+        DEFAULT_AUDIO_CHUNK_MS,
+      );
       this.videoRecorder.start();
       this.micRecorder.start();
+      this.chunkedAudio.start();
       playback.onEmpty = () => this.speechComplete();
       this.installListeners();
       for (const track of stream.getTracks()) this.watchTrack(track);
@@ -376,6 +466,7 @@ export class TurnEngine {
     const previous = this.turn;
     const interrupt = directive.mode === "presentation_interrupt";
     const start = this.clock();
+    this.chunkedAudio?.setTurnIdx(directive.turnIdx);
     this.turn = {
       directive,
       askStartMs: interrupt ? (previous?.askStartMs ?? null) : null,
@@ -1018,19 +1109,31 @@ export class TurnEngine {
     }
   }
   private handleHidden = () => {
-    const time = this.clock();
+    const time = this.monotonicIntegrityTime();
     if (document.hidden) {
       this.hidden = time;
       this.blur = null;
+      this.integrityTelemetry.tabSwitchTimestamps.push(time);
+      this.integrityTelemetry.events.push({
+        type: "visibility_hidden",
+        tMs: time,
+      });
     } else if (this.hidden !== null) {
+      const durationMs = Math.max(0, time - this.hidden);
       this.hiddenSpan = { start: this.hidden, end: time };
+      this.integrityTelemetry.totalHiddenMs += durationMs;
+      this.integrityTelemetry.events.push({
+        type: "visibility_visible",
+        tMs: time,
+        durationMs,
+      });
       this.addEvent(
         makeEvent(
           "integrity",
           "tab_hidden",
           this.hidden,
           time,
-          Math.min(1, (time - this.hidden) / 30000),
+          Math.min(1, durationMs / 30000),
           this.turn?.directive.turnIdx ?? null,
         ),
       );
@@ -1038,13 +1141,26 @@ export class TurnEngine {
     }
   };
   private handleBlur = () => {
-    if (!document.hidden) this.blur = this.clock();
+    if (!document.hidden) {
+      const time = this.monotonicIntegrityTime();
+      this.blur = time;
+      this.integrityTelemetry.focusLossCount++;
+      this.integrityTelemetry.events.push({
+        type: "window_blur",
+        tMs: time,
+      });
+    }
   };
   private handleFocus = () => {
     if (this.blur === null) return;
     const start = this.blur,
-      end = this.clock();
+      end = this.monotonicIntegrityTime();
     this.blur = null;
+    this.integrityTelemetry.events.push({
+      type: "window_focus",
+      tMs: end,
+      durationMs: Math.max(0, end - start),
+    });
     if (
       this.hidden !== null ||
       (this.hiddenSpan &&
@@ -1063,6 +1179,14 @@ export class TurnEngine {
       ),
     );
   };
+  private handlePaste = () => {
+    const time = this.monotonicIntegrityTime();
+    this.integrityTelemetry.pasteCount++;
+    this.integrityTelemetry.events.push({
+      type: "paste",
+      tMs: time,
+    });
+  };
   private preventLeave = (event: BeforeUnloadEvent) => {
     if (!this.closing && this.perfZero !== null) {
       event.preventDefault();
@@ -1073,6 +1197,7 @@ export class TurnEngine {
     document.addEventListener("visibilitychange", this.handleHidden);
     window.addEventListener("blur", this.handleBlur);
     window.addEventListener("focus", this.handleFocus);
+    window.addEventListener("paste", this.handlePaste);
     window.addEventListener("beforeunload", this.preventLeave);
   }
   private pauseForReconnect() {
@@ -1226,6 +1351,7 @@ export class TurnEngine {
       const [, mic] = await Promise.all([
         this.videoRecorder?.stop(),
         this.micRecorder?.stop(),
+        this.chunkedAudio?.stop(),
       ]);
       await this.archive(true, mic);
       await this.flushTelemetry();
@@ -1233,6 +1359,9 @@ export class TurnEngine {
       this.onError(error);
     }
     this.media.snapshotsCount = this.snapped.size;
+    const visionDeductions = this.integrityOnlyMode
+      ? []
+      : this.deductions.finish(now);
     this.setStage("ENDED");
     this.dispose(true);
     this.onFinish({
@@ -1240,6 +1369,8 @@ export class TurnEngine {
       durationMs: now,
       baseline,
       media: this.media,
+      visionDeductions,
+      integrityTelemetry: this.integrityTelemetry,
     });
   }
   dispose(stopMedia = true) {
@@ -1247,6 +1378,7 @@ export class TurnEngine {
     this.startAbort?.abort();
     void this.videoRecorder?.stop();
     void this.micRecorder?.stop();
+    void this.chunkedAudio?.stop();
     if (this.timer) clearInterval(this.timer);
     this.client?.close();
     this.audio?.stop();
@@ -1256,6 +1388,7 @@ export class TurnEngine {
     document.removeEventListener("visibilitychange", this.handleHidden);
     window.removeEventListener("blur", this.handleBlur);
     window.removeEventListener("focus", this.handleFocus);
+    window.removeEventListener("paste", this.handlePaste);
     window.removeEventListener("beforeunload", this.preventLeave);
     if (stopMedia) mediaSession.close();
   }

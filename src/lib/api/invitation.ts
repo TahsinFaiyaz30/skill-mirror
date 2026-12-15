@@ -33,6 +33,8 @@ import {
   fail,
   json,
   ok,
+  paginationMeta,
+  parsePagination,
   route,
   uuidParam,
   type Params,
@@ -230,25 +232,37 @@ export const acceptInvite = route(
   },
 );
 
-export const myInvites = route(async () => {
-  const user = await requireUser(),
-    database = await db();
-  const rows = await database
-    .select({
-      invite: invitations,
-      session: interviewSessions,
-      org: organizations,
-      roleTitle: openings.roleTitle,
-    })
-    .from(invitations)
-    .innerJoin(organizations, eq(organizations.id, invitations.orgId))
-    .innerJoin(openings, eq(openings.id, invitations.openingId))
-    .leftJoin(
-      interviewSessions,
-      eq(interviewSessions.id, invitations.sessionId),
-    )
-    .where(eq(invitations.candidateUserId, user.id))
-    .orderBy(desc(invitations.createdAt));
+export const myInvites = route(async (request) => {
+  const user = await requireUser();
+  const database = await db();
+  const { limit, offset } = parsePagination(request, {
+    defaultLimit: 100,
+    maxLimit: 500,
+  });
+  const [[totalRow], rows] = await Promise.all([
+    database
+      .select({ value: count() })
+      .from(invitations)
+      .where(eq(invitations.candidateUserId, user.id)),
+    database
+      .select({
+        invite: invitations,
+        session: interviewSessions,
+        org: organizations,
+        roleTitle: openings.roleTitle,
+      })
+      .from(invitations)
+      .innerJoin(organizations, eq(organizations.id, invitations.orgId))
+      .innerJoin(openings, eq(openings.id, invitations.openingId))
+      .leftJoin(
+        interviewSessions,
+        eq(interviewSessions.id, invitations.sessionId),
+      )
+      .where(eq(invitations.candidateUserId, user.id))
+      .orderBy(desc(invitations.createdAt))
+      .limit(limit)
+      .offset(offset),
+  ]);
   return json({
     items: rows.map(({ invite, session, org, roleTitle }) => {
       let next: string | null = null;
@@ -283,6 +297,7 @@ export const myInvites = route(async () => {
         next,
       };
     }),
+    pagination: paginationMeta(Number(totalRow?.value ?? 0), limit, offset),
   });
 });
 export const createInvites = route(async (request, context: Params<"id">) => {
@@ -337,30 +352,54 @@ export const createInvites = route(async (request, context: Params<"id">) => {
           gt(invitations.createdAt, new Date(Date.now() - 86400000)),
         ),
       );
+    const dailyLimit = serverEnv().MAX_COMPANY_INTERVIEWS_PER_DAY_PER_ORG;
     let created = daily.value;
-    const items: InviteRow[] = [];
+    const validCandidates: Array<{ email: string; name?: string }> = [];
+    const seenInBatch = new Set<string>();
     for (const person of input.candidates) {
       if (!z.email().safeParse(person.email).success) {
         skipped.push({ email: person.email, reason: "Invalid email address." });
         continue;
       }
       const email = person.email.toLowerCase();
-      const [existing] = await tx
-        .select({ id: invitations.id })
-        .from(invitations)
-        .where(
-          and(
-            eq(invitations.openingId, opening.id),
-            eq(invitations.email, email),
-            inArray(invitations.status, ["pending", "accepted", "started"]),
-          ),
-        )
-        .limit(1);
-      if (existing) {
+      if (seenInBatch.has(email)) {
         skipped.push({ email, reason: "An active invitation already exists." });
         continue;
       }
-      if (created >= 200)
+      seenInBatch.add(email);
+      validCandidates.push({ email, name: person.name });
+    }
+
+    // Single batched duplicate lookup instead of N+1 SELECTs inside the loop.
+    const existingRows = validCandidates.length
+      ? await tx
+          .select({ email: invitations.email })
+          .from(invitations)
+          .where(
+            and(
+              eq(invitations.openingId, opening.id),
+              inArray(
+                invitations.email,
+                validCandidates.map((c) => c.email),
+              ),
+              inArray(invitations.status, ["pending", "accepted", "started"]),
+            ),
+          )
+      : [];
+    const existingEmails = new Set(
+      existingRows.map((row) => row.email.toLowerCase()),
+    );
+
+    const items: InviteRow[] = [];
+    for (const person of validCandidates) {
+      if (existingEmails.has(person.email)) {
+        skipped.push({
+          email: person.email,
+          reason: "An active invitation already exists.",
+        });
+        continue;
+      }
+      if (created >= dailyLimit)
         fail(
           "RATE_LIMITED",
           "The organization has reached its daily invitation limit.",
@@ -370,7 +409,7 @@ export const createInvites = route(async (request, context: Params<"id">) => {
         .values({
           openingId: opening.id,
           orgId: org.id,
-          email,
+          email: person.email,
           name: person.name || null,
           token: newInviteToken(),
           expiresAt: inviteExpires(
@@ -382,9 +421,13 @@ export const createInvites = route(async (request, context: Params<"id">) => {
         .returning();
       if (invite) {
         items.push(invite);
+        existingEmails.add(person.email);
         created++;
       } else
-        skipped.push({ email, reason: "An active invitation already exists." });
+        skipped.push({
+          email: person.email,
+          reason: "An active invitation already exists.",
+        });
     }
     return items;
   });
@@ -408,8 +451,12 @@ export const createInvites = route(async (request, context: Params<"id">) => {
   }
   return json({ invitations: sent, skipped });
 });
-export const listInvites = route(async (_request, context: Params<"id">) => {
+export const listInvites = route(async (request, context: Params<"id">) => {
   const { opening, database } = await requireOpening((await context.params).id);
+  const { limit, offset } = parsePagination(request, {
+    defaultLimit: 100,
+    maxLimit: 500,
+  });
   await database
     .update(invitations)
     .set({ status: "expired" })
@@ -420,20 +467,29 @@ export const listInvites = route(async (_request, context: Params<"id">) => {
         lt(invitations.expiresAt, new Date()),
       ),
     );
-  const rows = await database
-    .select({ invite: invitations, session: interviewSessions })
-    .from(invitations)
-    .leftJoin(
-      interviewSessions,
-      eq(interviewSessions.id, invitations.sessionId),
-    )
-    .where(eq(invitations.openingId, opening.id))
-    .orderBy(desc(invitations.createdAt));
+  const [[totalRow], rows] = await Promise.all([
+    database
+      .select({ value: count() })
+      .from(invitations)
+      .where(eq(invitations.openingId, opening.id)),
+    database
+      .select({ invite: invitations, session: interviewSessions })
+      .from(invitations)
+      .leftJoin(
+        interviewSessions,
+        eq(interviewSessions.id, invitations.sessionId),
+      )
+      .where(eq(invitations.openingId, opening.id))
+      .orderBy(desc(invitations.createdAt))
+      .limit(limit)
+      .offset(offset),
+  ]);
   return json({
     items: rows.map(({ invite, session }) => ({
       ...publicFields(invite),
       canRetake: allowedRetake(session),
     })),
+    pagination: paginationMeta(Number(totalRow?.value ?? 0), limit, offset),
   });
 });
 async function ownedInvite(id: string) {

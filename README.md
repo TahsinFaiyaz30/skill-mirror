@@ -35,6 +35,7 @@ The 3 min 30 s length always runs on the **fast AI path**:
 One adaptive interview engine with two workflows:
 
 - **Practice mode.** Choose a role, company and level, upload a CV, and take a timed voice-and-video interview (2 min, 3 min 30 s, 10 min or 20 min). The interviewer asks questions grounded in the CV and the job, follows up on vague answers, and moves up or down a five-level difficulty ladder per skill. The private report links every comment to the exact video moment and ends with practice drills. A signed certificate can be shared publicly.
+- **Mirror Lab (Practice Mode Presence Studio).** A dedicated `/mirror-lab` self-coaching studio inside Practice Mode powered 100% on-device by MediaPipe (`FaceLandmarker` + `PoseLandmarker` lite in Web `VIDEO` mode, throttled to 12–15 FPS with GPU→CPU fallback) at **$0 API cost** (zero LLM calls). Candidates can run a 3-second personal camera calibration, toggle clean minimal HUD layers (Posture Skeleton, Eye Gaze Tracker, Gesture & Fidget Guide), and practice 30–60s self-coaching micro-drills with instant local scorecards. Mirror Lab never renders overlays during live scored interviews and is completely hidden in Hiring Mode.
 - **Hiring mode.** A company creates an opening with its own must-ask questions (typed, generated, or imported from PDF/DOCX), invites candidates by link or CSV, and receives structured, comparable scorecards. Feedback visibility to candidates is configurable, and AI follow-up questions are marked separately from company questions.
 
 ## Why it is feasible

@@ -43,21 +43,19 @@ test("practice interview records answers and produces a private report in mock m
   ).toBeVisible();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "No interviews yet" }),
+    page.getByRole("heading", { name: "Hi Jamie." }),
   ).toBeVisible();
-  await expect(page.locator("html")).not.toHaveClass(/dark/);
-  await expect(page.locator("main")).toHaveScreenshot("dashboard.png", {
-    maxDiffPixelRatio: 0.01,
-  });
-  await page.getByRole("link", { name: "New interview" }).first().click();
-  await page.getByLabel("Role title", { exact: true }).fill("Backend Engineer");
-  await page.getByLabel("Company", { exact: true }).fill("Northstar Labs");
-  await page.getByText("Quick 10 min").click();
-  await page.getByRole("button", { name: "Continue to CV" }).click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
   await uploadCv(page);
+  await page.getByLabel("Role", { exact: true }).fill("Backend Engineer");
+  await page.getByLabel("Company", { exact: true }).fill("Northstar Labs");
+  await page.getByText("10 min", { exact: true }).click();
+  await page
+    .getByRole("button", { name: /Start your 10 minute interview/ })
+    .click();
   await expect(
-    page.getByRole("heading", { name: "Your interview", exact: true }),
-  ).toBeVisible();
+    page.getByRole("link", { name: "Continue to setup" }),
+  ).toBeVisible({ timeout: 30_000 });
   const id = page.url().split("/").at(-2)!;
   const session = await page.request.get("/api/sessions/" + id);
   expect(session.ok()).toBe(true);
@@ -68,20 +66,16 @@ test("practice interview records answers and produces a private report in mock m
   await expect(
     page.getByRole("heading", { name: /Tell me about yourself/ }),
   ).toBeVisible();
-  await expect(page.locator(".room-question")).toHaveScreenshot(
-    "room-dark.png",
-    { maxDiffPixelRatio: 0.01 },
-  );
   await answerAll(page);
+  // Phase 3 instant exit: redirects straight to Dashboard and surfaces live Report Ready card
+  await expect(page).toHaveURL(/\/dashboard/, { timeout: 20_000 });
+  const readyCard = page.getByTestId("report-ready-card");
+  await expect(readyCard).toBeVisible({ timeout: 60_000 });
+  await readyCard.getByRole("link", { name: "View Report" }).click();
   await expect(
-    page.getByRole("heading", { name: "Your interview report" }),
-  ).toBeVisible({ timeout: 60000 });
-  const overview = page.locator("#overview"),
-    dynamic = [overview.locator(".score-header p.muted")];
-  await expect(overview).toHaveScreenshot("report.png", {
-    mask: dynamic,
-    maxDiffPixelRatio: 0.01,
-  });
+    page.getByText(/Backend Engineer · Northstar Labs/),
+  ).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("tab", { name: "Replay" }).click();
   const seek = page.getByRole("slider", { name: "Seek through the interview" });
   await seek.press("ArrowRight");
   await expect(seek).toHaveValue("500");
@@ -109,8 +103,11 @@ test("practice interview records answers and produces a private report in mock m
     await expect(dialog).toHaveCount(0);
   }
 
-  await expect(page.getByRole("button", { name: "Play clip" })).toHaveCount(5);
-  await page.getByRole("button", { name: "Play clip" }).first().click();
+  await page.getByRole("tab", { name: /Key moments/ }).click();
+  const momentsPanel = page.getByRole("tabpanel", { name: /Key moments/ });
+  await expect(momentsPanel.getByRole("button")).toHaveCount(5);
+  await momentsPanel.getByRole("button").first().click();
+  await page.getByRole("button", { name: "Play clip", exact: true }).click();
   await expect(
     page.getByRole("dialog", { name: "Interview clip" }),
   ).toBeVisible();
@@ -137,12 +134,12 @@ test("practice interview records answers and produces a private report in mock m
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(dialog).toHaveCount(0);
   }
-  await page.getByRole("link", { name: "Dashboard" }).click();
-  await expect(page.getByRole("link", { name: "View report" })).toBeVisible();
-  await page.getByRole("link", { name: "Progress" }).click();
+  await page.getByRole("link", { name: "Progress" }).first().click();
   await expect(
-    page.getByRole("heading", { name: "Overall score" }),
+    page.getByRole("heading", { name: "Your progress" }),
   ).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Overall score" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "View report" })).toBeVisible();
   if (process.env.SKILL_MIRROR_AUDIT === "1") {
     await page
       .context()

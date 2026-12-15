@@ -26,7 +26,7 @@ export async function guardRequest(request: NextRequest) {
   const authScreen = pathname === "/login" || pathname === "/signup";
   const api = pathname.startsWith("/api/");
   const protectedPage =
-    /^\/(onboarding|dashboard|progress|settings|interview|hiring|admin)(\/|$)/.test(
+    /^\/(onboarding|dashboard|mirror-lab|progress|settings|interview|hiring|admin)(\/|$)/.test(
       pathname,
     );
   if (!landing && !authScreen && !protectedPage && !api) return response;

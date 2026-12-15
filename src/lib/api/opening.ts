@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { requireOpening, requireOrgMember } from "@/lib/auth/guards";
@@ -31,6 +31,8 @@ import {
   json,
   ok,
   optionalBody,
+  paginationMeta,
+  parsePagination,
   route,
   type Params,
 } from "@/lib/utils/http";
@@ -38,6 +40,23 @@ import { sampleCandidateCv } from "./cv";
 import { getParsedCv } from "./session";
 
 const key = (id: string) => eq(openings.id, id);
+const openingSettingsFields = z.object({
+  hiringSafeMode: z.boolean().optional(),
+  blindReviewEnabled: z.boolean().optional(),
+  webhookUrl: z.url().max(500).nullable().optional(),
+  webhookSecret: z.string().min(8).max(200).nullable().optional(),
+});
+
+function sanitizeOpening<
+  T extends { webhookSecret?: string | null; webhookUrl?: string | null },
+>(row: T) {
+  const { webhookSecret, ...rest } = row;
+  return {
+    ...rest,
+    webhookConfigured: Boolean(row.webhookUrl && webhookSecret),
+  };
+}
+
 async function latest(tx: Transaction, id: string) {
   const [row] = await tx.select().from(openings).where(key(id)).for("update");
   if (!row) fail("NOT_FOUND", "Opening not found.");
@@ -45,61 +64,116 @@ async function latest(tx: Transaction, id: string) {
 }
 export const createOpening = route(async (request) => {
   const { user, org } = await requireOrgMember();
-  const input = await body(request, openingBasics);
+  const input = await body(request, openingBasics.extend(openingSettingsFields.shape));
+  const {
+    hiringSafeMode = false,
+    blindReviewEnabled = false,
+    webhookUrl = null,
+    webhookSecret = null,
+    ...basics
+  } = input;
+  const initialConfig = hiringSafeMode
+    ? {
+        ...defaultOpeningConfig,
+        evaluation: {
+          ...defaultOpeningConfig.evaluation,
+          nonverbalPolicy: "off" as const,
+        },
+      }
+    : defaultOpeningConfig;
   const [result] = await (
     await db()
   )
     .insert(openings)
     .values({
-      ...input,
+      ...basics,
+      hiringSafeMode,
+      blindReviewEnabled,
+      webhookUrl,
+      webhookSecret,
       orgId: org.id,
       createdBy: user.id,
-      config: defaultOpeningConfig,
+      config: initialConfig,
     })
     .returning({ id: openings.id });
   return json({ openingId: result.id }, 201);
 });
-export const listOpenings = route(async () => {
-  const { org } = await requireOrgMember(),
-    database = await db();
-  const rows = await database
-    .select()
-    .from(openings)
-    .where(eq(openings.orgId, org.id))
-    .orderBy(desc(openings.updatedAt));
-  const all = await database
-    .select({
-      openingId: invitations.openingId,
-      status: invitations.status,
-      verdict: reports.verdict,
-    })
-    .from(invitations)
-    .leftJoin(reports, eq(reports.sessionId, invitations.sessionId))
-    .where(eq(invitations.orgId, org.id));
+export const listOpenings = route(async (request) => {
+  const { org } = await requireOrgMember();
+  const database = await db();
+  const { limit, offset } = parsePagination(request, {
+    defaultLimit: 100,
+    maxLimit: 500,
+  });
+  const [[totalRow], rows] = await Promise.all([
+    database
+      .select({ value: count() })
+      .from(openings)
+      .where(eq(openings.orgId, org.id)),
+    database
+      .select({
+        id: openings.id,
+        title: openings.title,
+        status: openings.status,
+        locked: openings.locked,
+        updatedAt: openings.updatedAt,
+      })
+      .from(openings)
+      .where(eq(openings.orgId, org.id))
+      .orderBy(desc(openings.updatedAt))
+      .limit(limit)
+      .offset(offset),
+  ]);
+  const pageIds = rows.map((row) => row.id);
+  const aggregated = pageIds.length
+    ? await database
+        .select({
+          openingId: invitations.openingId,
+          invited: count(),
+          completed: sql<number>`count(*) filter (where ${invitations.status} = 'completed')`,
+          advance: sql<number>`count(*) filter (where ${reports.verdict} = 'Recommend advance')`,
+        })
+        .from(invitations)
+        .leftJoin(reports, eq(reports.sessionId, invitations.sessionId))
+        .where(
+          and(
+            eq(invitations.orgId, org.id),
+            inArray(invitations.openingId, pageIds),
+          ),
+        )
+        .groupBy(invitations.openingId)
+    : [];
+  const countsByOpening = new Map(
+    aggregated.map((entry) => [
+      entry.openingId,
+      {
+        invited: Number(entry.invited),
+        completed: Number(entry.completed),
+        advance: Number(entry.advance),
+      },
+    ]),
+  );
   return json({
-    items: rows.map(({ id, title, status, locked, updatedAt }) => {
-      const items = all.filter((candidate) => candidate.openingId === id);
-      return {
-        id,
-        title,
-        status,
-        locked,
-        updatedAt,
-        counts: {
-          invited: items.length,
-          completed: items.filter((item) => item.status === "completed").length,
-          advance: items.filter((item) => item.verdict === "Recommend advance")
-            .length,
-        },
-      };
-    }),
+    items: rows.map(({ id, title, status, locked, updatedAt }) => ({
+      id,
+      title,
+      status,
+      locked,
+      updatedAt,
+      counts: countsByOpening.get(id) ?? {
+        invited: 0,
+        completed: 0,
+        advance: 0,
+      },
+    })),
+    pagination: paginationMeta(Number(totalRow?.value ?? 0), limit, offset),
   });
 });
 export const getOpening = route(async (_request, context: Params<"id">) => {
   const { opening, database } = await requireOpening((await context.params).id);
   const questions = await questionsFor(database, opening.id);
   return json({
-    opening,
+    opening: sanitizeOpening(opening),
     questions,
     validation: validateOpening(opening, questions),
     featureGithub: serverEnv().FEATURE_GITHUB,
@@ -117,12 +191,21 @@ export const patchOpening = route(async (request, context: Params<"id">) => {
     request,
     openingBasics
       .partial()
+      .extend(openingSettingsFields.shape)
       .extend({
         config: partialOpening.optional(),
         status: z.enum(["draft", "active", "closed"]).optional(),
       }),
   );
-  const { config: changes, status, ...basics } = input;
+  const {
+    config: changes,
+    status,
+    hiringSafeMode,
+    blindReviewEnabled,
+    webhookUrl,
+    webhookSecret,
+    ...basics
+  } = input;
   return database.transaction(async (tx) => {
     const row = await latest(tx, opening.id);
     if (
@@ -136,7 +219,16 @@ export const patchOpening = route(async (request, context: Params<"id">) => {
         "LOCKED",
         "This opening is locked. Duplicate it to edit the interview.",
       );
-    const config = changes ? mergeOpening(row.config, changes) : row.config;
+    let config = changes ? mergeOpening(row.config, changes) : row.config;
+    if (hiringSafeMode === true && !row.locked) {
+      config = {
+        ...config,
+        evaluation: {
+          ...config.evaluation,
+          nonverbalPolicy: "off",
+        },
+      };
+    }
     const validation = validateOpening(config, await questionsFor(tx, row.id));
     if (status === "active" && validation.errors.length)
       fail("BAD_REQUEST", validation.errors[0].message);
@@ -145,6 +237,10 @@ export const patchOpening = route(async (request, context: Params<"id">) => {
       .set({
         ...basics,
         config,
+        ...(hiringSafeMode !== undefined && { hiringSafeMode }),
+        ...(blindReviewEnabled !== undefined && { blindReviewEnabled }),
+        ...(webhookUrl !== undefined && { webhookUrl }),
+        ...(webhookSecret !== undefined && { webhookSecret }),
         updatedAt: new Date(),
         ...(status && { status }),
         ...(status === "active" &&
@@ -162,7 +258,7 @@ export const patchOpening = route(async (request, context: Params<"id">) => {
             eq(invitations.status, "pending"),
           ),
         );
-    return json({ opening: saved, validation });
+    return json({ opening: sanitizeOpening(saved), validation });
   });
 });
 export const publishOpening = route(async (_request, context: Params<"id">) => {

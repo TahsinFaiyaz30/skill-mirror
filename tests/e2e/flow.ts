@@ -19,15 +19,17 @@ export async function signup(
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Create account" }).click();
 }
-export async function uploadCv(page: Page) {
+export async function uploadCv(page: Page, clickContinue = false) {
+  await page.waitForLoadState("networkidle");
   await page
-    .getByLabel("Upload your CV")
+    .locator('input[type="file"]')
     .setInputFiles("tests/fixtures/sample-cv.pdf");
-  await page.getByRole("button", { name: "Read CV" }).click();
-  await expect(
-    page.getByText("Software engineer building reliable services"),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "This looks right" }).click();
+  await expect(page.getByText("Skills you'll be asked about")).toBeVisible({
+    timeout: 20_000,
+  });
+  if (clickContinue) {
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+  }
 }
 export async function prepareAndStart(page: Page, calibrate = false) {
   await page.getByRole("link", { name: "Continue to setup" }).click();
@@ -63,6 +65,8 @@ const strong =
   "I designed the service with bounded queues and idempotent requests. We tested a failure scenario then compared latency numbers. I measured the result and changed the approach after evidence suggested a bottleneck. ".repeat(
     4,
   );
+const partial =
+  "I would first check the latency metrics and database constraints before deciding whether to add caching or adjust timeouts across the service layer.";
 export async function answerAll(
   page: Page,
   onTurn?: (question: string, index: number) => void,
@@ -88,9 +92,7 @@ export async function answerAll(
       .textContent()
       .catch(() => "");
     onTurn?.(question ?? "", index);
-    await answer.fill(
-      index % 3 === 1 ? "I would first check the constraints." : strong,
-    );
+    await answer.fill(index % 3 === 1 ? partial : strong);
     await button.click();
     await expect
       .poll(

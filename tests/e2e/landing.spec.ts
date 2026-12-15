@@ -28,6 +28,25 @@ test("landing page hides top section anchor links and renders the hero", async (
   await expect(nav.getByRole("link", { name: "Log in" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Sign up" })).toBeVisible();
 
+  // Verify card-free animated Optical Mirror hero scrubber tabs & zero desktop/mobile overflow.
+  const signalsTab = page.getByRole("tab", { name: /Green & red cues/ });
+  await expect(signalsTab).toBeVisible();
+  await signalsTab.click();
+  await expect(signalsTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("Good posture · +5")).toBeVisible();
+  await expect(page.getByText("Eyes moving fast · −5")).toBeVisible();
+
+  const desktopOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth,
+  );
+  expect(desktopOverflow).toBe(false);
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  const mobileOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth,
+  );
+  expect(mobileOverflow).toBe(false);
+
   expect(errors).toEqual([]);
 });
 

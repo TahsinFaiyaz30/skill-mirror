@@ -29,6 +29,7 @@ import {
   showError,
 } from "@/lib/utils/client";
 import { readable } from "@/lib/config/taxonomy";
+import { computeDeductionClipWindow } from "@/lib/vision/deductions";
 import type { Playback, QuestionSource } from "@/types/interview";
 import type {
   CandidateSummary,
@@ -1490,6 +1491,178 @@ export function ReportView({
             <p>No key moments were identified in this interview.</p>
           )}
         </section>
+        {!report.hiringSafeMode &&
+          report.session.nonverbalPolicy !== "off" &&
+          Boolean(report.visionDeductions?.length) && (
+            <section
+              className="card stack"
+              id="score-deductions"
+              data-testid="vision-deductions-section"
+            >
+              <SectionHead
+                title="Moments That Affected Your Score"
+                hint="Verified vision deductions lasting over 3 seconds relative to your personal calibration baseline. Click any card to inspect the exact clip."
+              />
+              <div className="grid-2">
+                {report.visionDeductions!.map((deduction) => {
+                  const thumb =
+                    deduction.snapshotUrl ??
+                    playback.data?.snapshots[deduction.id];
+                  const clipWindow = computeDeductionClipWindow(deduction);
+                  return (
+                    <article
+                      key={deduction.id}
+                      className="inset stack-sm"
+                      data-testid="vision-deduction-card"
+                    >
+                      {thumb && (
+                        <Image
+                          src={thumb}
+                          alt={`Freeze-frame proof for ${readable(deduction.type)}`}
+                          width={480}
+                          height={270}
+                          unoptimized
+                          className="w-full rounded-md object-cover"
+                        />
+                      )}
+                      <div className="cluster between">
+                        <strong>{readable(deduction.type)}</strong>
+                        <span className="badge warning">
+                          {deduction.markImpact.toFixed(1)} pts
+                        </span>
+                      </div>
+                      <p className="muted" style={{ margin: 0 }}>
+                        {deduction.reason}
+                      </p>
+                      <div className="cluster between">
+                        <small className="mono muted">
+                          {shortTime(deduction.startMs)}–
+                          {shortTime(deduction.endMs)} (
+                          {(deduction.durationMs / 1000).toFixed(1)}s)
+                        </small>
+                        <button
+                          type="button"
+                          className="button ghost"
+                          onClick={() =>
+                            setClip({
+                              clipStartMs: clipWindow.clipStartMs,
+                              clipEndMs: clipWindow.clipEndMs,
+                            })
+                          }
+                        >
+                          Replay moment
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        {recruiter && report.integritySummary && (
+          <section
+            className="card stack"
+            id="integrity-signals"
+            data-testid="integrity-summary-card"
+          >
+            <div className="cluster between">
+              <div>
+                <h2>Integrity &amp; Anti-Cheat Signals</h2>
+                <p className="muted" style={{ margin: 0 }}>
+                  {report.integritySummary.disclaimer}
+                </p>
+              </div>
+              <span
+                className={
+                  "badge " +
+                  (report.integritySummary.riskLevel === "elevated"
+                    ? "danger"
+                    : report.integritySummary.riskLevel === "moderate"
+                      ? "warning"
+                      : "success")
+                }
+              >
+                {readable(report.integritySummary.riskLevel)} ·{" "}
+                {report.integritySummary.score}/100
+              </span>
+            </div>
+            <div className="grid-4">
+              <div className="inset stack-sm">
+                <small>Tab switches</small>
+                <strong className="mono">
+                  {report.integritySummary.stats.tabSwitchCount}
+                </strong>
+              </div>
+              <div className="inset stack-sm">
+                <small>Focus losses</small>
+                <strong className="mono">
+                  {report.integritySummary.stats.focusLossCount}
+                </strong>
+              </div>
+              <div className="inset stack-sm">
+                <small>Avg response latency</small>
+                <strong className="mono">
+                  {report.integritySummary.stats.meanResponseLatencyMs != null
+                    ? `${(report.integritySummary.stats.meanResponseLatencyMs / 1000).toFixed(1)}s`
+                    : "—"}
+                </strong>
+              </div>
+              <div className="inset stack-sm">
+                <small>Mean pace / density</small>
+                <strong className="mono">
+                  {report.integritySummary.stats.meanWpm ?? "—"} wpm
+                  {report.integritySummary.stats.meanLexicalDensity != null
+                    ? ` · ${Math.round(report.integritySummary.stats.meanLexicalDensity * 100)}%`
+                    : ""}
+                </strong>
+              </div>
+            </div>
+            {report.integritySummary.flags.length > 0 ? (
+              <ul className="stack-sm">
+                {report.integritySummary.flags.map((flag) => (
+                  <li key={flag.code} className="inset stack-sm">
+                    <div className="cluster between">
+                      <strong>{flag.title}</strong>
+                      <span
+                        className={
+                          "badge " +
+                          (flag.severity === "high"
+                            ? "danger"
+                            : flag.severity === "medium"
+                              ? "warning"
+                              : "")
+                        }
+                      >
+                        {readable(flag.severity)}
+                      </span>
+                    </div>
+                    <p className="muted" style={{ margin: 0 }}>
+                      {flag.explanation}
+                    </p>
+                    {flag.timestampsMs.length > 0 && (
+                      <div className="cluster">
+                        {flag.timestampsMs.slice(0, 6).map((ts, idx) => (
+                          <button
+                            key={`${flag.code}-${idx}`}
+                            type="button"
+                            className="button ghost mono"
+                            onClick={() => jump(ts)}
+                          >
+                            {shortTime(ts)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">
+                No abnormal latency, cadence, or focus-loss signals detected.
+              </p>
+            )}
+          </section>
+        )}
         {recruiter && report.companyView && (
           <section className="card stack">
             <h2>Full transcript</h2>

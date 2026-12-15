@@ -71,6 +71,14 @@ export type FaceFeatures = HeadPose & {
   box: Box | null;
   h: number;
   ev: number;
+  /** Horizontal gaze derived from MediaPipe eyeLookIn/Out blendshapes (-1..1). */
+  gazeBlendX: number;
+  /** Vertical gaze derived from MediaPipe eyeLookUp/Down blendshapes (-1..1). */
+  gazeBlendY: number;
+  /** True whenever eyeBlinkLeft > 0.5 or eyeBlinkRight > 0.5 (frames ignored for gaze deviation). */
+  isBlinking: boolean;
+  eyeBlinkLeft: number;
+  eyeBlinkRight: number;
   gazeYaw: number;
   gazePitch: number;
   eyeContact: boolean;
@@ -112,7 +120,14 @@ export type FrameFeatures = {
   hand?: HandFeatures;
 };
 export const defaultCalibration: Calibration = {
-  gaze: { yaw0: 0, pitch0: 0, h0: 0.5, v0: 0 },
+  gaze: {
+    yaw0: 0,
+    pitch0: 0,
+    h0: 0.5,
+    v0: 0,
+    blendshapeYaw0: 0,
+    blendshapePitch0: 0,
+  },
   posture: {
     neckRatio0: 0.7,
     shoulderWidth0: 0.5,
@@ -200,17 +215,57 @@ export class FeatureExtractor {
           irisProjection(p(473), p(362), p(263))) /
         2;
     }
-    const ev = pair("eyeLookUp") - pair("eyeLookDown"),
-      smile = pair("mouthSmile"),
-      browTension = pair("browDown"),
-      lipPress = pair("mouthPress"),
-      jawOpen = get("jawOpen");
-    const gazeYaw =
-      head.yaw - calibration.yaw0 + (h - calibration.h0) * C.EYE_YAW_GAIN_DEG;
+    const eyeBlinkLeft = get("eyeBlinkLeft");
+    const eyeBlinkRight = get("eyeBlinkRight");
+    const isBlinking =
+      eyeBlinkLeft > C.BLINK_CLOSE || eyeBlinkRight > C.BLINK_CLOSE;
+
+    const lookInLeft = get("eyeLookInLeft");
+    const lookOutLeft = get("eyeLookOutLeft");
+    const lookInRight = get("eyeLookInRight");
+    const lookOutRight = get("eyeLookOutRight");
+    const lookUp = pair("eyeLookUp");
+    const lookDown = pair("eyeLookDown");
+
+    const hasGazeBlendshapes =
+      best?.shapes != null &&
+      ("eyeLookInLeft" in best.shapes ||
+        "eyeLookOutLeft" in best.shapes ||
+        "eyeLookInRight" in best.shapes ||
+        "eyeLookOutRight" in best.shapes ||
+        "eyeLookUpLeft" in best.shapes ||
+        "eyeLookDownLeft" in best.shapes);
+
+    // MediaPipe blendshape gaze vector:
+    // Left eye looking right => eyeLookInLeft; right eye looking right => eyeLookOutRight.
+    const gazeBlendX = ((lookInLeft - lookOutLeft) + (lookOutRight - lookInRight)) / 2;
+    const gazeBlendY = lookUp - lookDown;
+    const ev = gazeBlendY;
+    const smile = pair("mouthSmile");
+    const browTension = pair("browDown");
+    const lipPress = pair("mouthPress");
+    const jawOpen = get("jawOpen");
+
+    const baseBlendX = calibration.blendshapeYaw0 ?? 0;
+    const baseBlendY = calibration.blendshapePitch0 ?? calibration.v0;
+
+    // Combine 4x4 transformation matrix head pose with MediaPipe gaze blendshapes
+    // relative to the user's personal calibrated baseline.
+    const eyeYawDelta = hasGazeBlendshapes
+      ? (gazeBlendX - baseBlendX) * C.EYE_BLENDSHAPE_YAW_GAIN_DEG
+      : (h - calibration.h0) * C.EYE_YAW_GAIN_DEG;
+    const gazeYaw = head.yaw - calibration.yaw0 + eyeYawDelta;
     const gazePitch =
       head.pitch -
       calibration.pitch0 +
-      (ev - calibration.v0) * C.EYE_PITCH_GAIN_DEG;
+      (gazeBlendY - baseBlendY) * C.EYE_PITCH_GAIN_DEG;
+
+    // Blink filtering: never flag a blink frame as gaze aversion.
+    const withinGazeBounds =
+      Math.abs(gazeYaw) <= C.EYE_CONTACT_YAW_DEG &&
+      Math.abs(gazePitch) <= C.EYE_CONTACT_PITCH_DEG;
+    const eyeContact = Boolean(best) && (isBlinking || withinGazeBounds);
+
     return {
       ...head,
       points,
@@ -218,13 +273,17 @@ export class FeatureExtractor {
       box: best?.box ?? null,
       h,
       ev,
-      gazeYaw,
-      gazePitch,
-      eyeContact:
-        Boolean(best) &&
-        Math.abs(gazeYaw) <= C.EYE_CONTACT_YAW_DEG &&
-        Math.abs(gazePitch) <= C.EYE_CONTACT_PITCH_DEG,
-      blinkAt: best ? this.blink.update(pair("eyeBlink"), tMs) : null,
+      gazeBlendX,
+      gazeBlendY,
+      isBlinking,
+      eyeBlinkLeft,
+      eyeBlinkRight,
+      gazeYaw: isBlinking ? 0 : gazeYaw,
+      gazePitch: isBlinking ? 0 : gazePitch,
+      eyeContact,
+      blinkAt: best
+        ? this.blink.update(Math.max(eyeBlinkLeft, eyeBlinkRight), tMs)
+        : null,
       nod: Boolean(best && this.nod.update(head.pitch, tMs)),
       smile,
       browTension,
@@ -351,13 +410,15 @@ export class FeatureExtractor {
 }
 
 export function calibrateGaze(frames: FaceFeatures[]) {
-  const usable = frames.filter((f) => f.count === 1);
-  const values = (field: "yaw" | "pitch" | "h" | "ev") =>
-    usable.map((f) => f[field]);
+  // Exclude blinking and multi-face/empty frames from the 3-second personal baseline.
+  const usable = frames.filter((f) => f.count === 1 && !f.isBlinking);
+  const values = (
+    field: "yaw" | "pitch" | "h" | "ev" | "gazeBlendX" | "gazeBlendY",
+  ) => usable.map((f) => f[field]);
   if (
     usable.length < 2 ||
-    (deviation(values("h")) ?? Infinity) >= 0.05 ||
-    (deviation(values("yaw")) ?? Infinity) >= 4
+    (deviation(values("gazeBlendX")) ?? Infinity) >= 0.25 ||
+    (deviation(values("yaw")) ?? Infinity) >= 6
   )
     return null;
   return {
@@ -365,6 +426,9 @@ export function calibrateGaze(frames: FaceFeatures[]) {
     pitch0: mean(values("pitch"))!,
     h0: mean(values("h"))!,
     v0: mean(values("ev"))!,
+    blendshapeYaw0: mean(values("gazeBlendX"))!,
+    blendshapePitch0: mean(values("gazeBlendY"))!,
+    calibratedDurationMs: 3000,
   };
 }
 export function calibratePosture(frames: PoseFeatures[]) {

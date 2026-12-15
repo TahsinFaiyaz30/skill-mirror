@@ -22,6 +22,10 @@ import {
   type HandFeatures,
 } from "./features";
 import { landmarkPoints, type LandmarkFrame } from "./landmarkLog";
+import {
+  runAsyncWithQuietMediaPipeInfo,
+  runWithQuietMediaPipeInfo,
+} from "./mediapipeLogs";
 
 type Models = {
   face: FaceLandmarker;
@@ -39,35 +43,41 @@ async function importModels() {
       modelAssetPath: "/mediapipe/models/" + model + ".task",
       delegate,
     });
-    const face = await FaceLandmarker.createFromOptions(files, {
-      ...common,
-      baseOptions: base("face_landmarker"),
-      numFaces: 2,
-      outputFaceBlendshapes: true,
-      outputFacialTransformationMatrixes: true,
-      minFaceDetectionConfidence: 0.5,
-      minFacePresenceConfidence: 0.5,
-      minTrackingConfidence: 0.5,
-    });
+    const face = await runAsyncWithQuietMediaPipeInfo(() =>
+      FaceLandmarker.createFromOptions(files, {
+        ...common,
+        baseOptions: base("face_landmarker"),
+        numFaces: 2,
+        outputFaceBlendshapes: true,
+        outputFacialTransformationMatrixes: true,
+        minFaceDetectionConfidence: 0.5,
+        minFacePresenceConfidence: 0.5,
+        minTrackingConfidence: 0.5,
+      }),
+    );
     let pose: PoseLandmarker | null = null;
     try {
-      pose = await PoseLandmarker.createFromOptions(files, {
-        ...common,
-        baseOptions: base("pose_landmarker_lite"),
-        numPoses: 1,
-        minPoseDetectionConfidence: 0.5,
-        minPosePresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
-        outputSegmentationMasks: false,
-      });
-      const hand = await HandLandmarker.createFromOptions(files, {
-        ...common,
-        baseOptions: base("hand_landmarker"),
-        numHands: 2,
-        minHandDetectionConfidence: 0.5,
-        minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
-      });
+      pose = await runAsyncWithQuietMediaPipeInfo(() =>
+        PoseLandmarker.createFromOptions(files, {
+          ...common,
+          baseOptions: base("pose_landmarker_lite"),
+          numPoses: 1,
+          minPoseDetectionConfidence: 0.5,
+          minPosePresenceConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+          outputSegmentationMasks: false,
+        }),
+      );
+      const hand = await runAsyncWithQuietMediaPipeInfo(() =>
+        HandLandmarker.createFromOptions(files, {
+          ...common,
+          baseOptions: base("hand_landmarker"),
+          numHands: 2,
+          minHandDetectionConfidence: 0.5,
+          minHandPresenceConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        }),
+      );
       return { face, pose, hand };
     } catch (error) {
       face.close();
@@ -125,6 +135,7 @@ export class VisionEngine {
       onTier: (tier: VisionTier) => void;
       setup?: boolean;
       onFaceCount?: (count: number, time: number) => void;
+      targetFps?: { face: number; pose: number; hand: number };
     },
   ) {
     this.tier = tier;
@@ -166,12 +177,19 @@ export class VisionEngine {
     const interval = this.tier === "full" ? 1 : 4 / 3;
     const ratio = this.video.videoWidth / this.video.videoHeight || 16 / 9;
     const { gaze, posture } = this.options.calibration();
-    const faceInterval = (1000 / FACE_FPS_TARGET) * interval;
-    const poseInterval = (1000 / POSE_FPS_TARGET) * interval;
-    const handInterval = (1000 / HAND_FPS_TARGET) * interval;
+    const fps = this.options.targetFps ?? {
+      face: FACE_FPS_TARGET,
+      pose: POSE_FPS_TARGET,
+      hand: HAND_FPS_TARGET,
+    };
+    const faceInterval = (1000 / fps.face) * interval;
+    const poseInterval = (1000 / fps.pose) * interval;
+    const handInterval = (1000 / fps.hand) * interval;
     if (now >= this.nextFace) {
       this.nextFace = nextSample(this.nextFace, now, faceInterval);
-      const out = this.models.face.detectForVideo(this.video, now);
+      const out = runWithQuietMediaPipeInfo(() =>
+        this.models.face.detectForVideo(this.video, now),
+      );
       if (this.options.onFaceCount) {
         this.options.onFaceCount(out.faceLandmarks.length, tMs);
         return;
@@ -191,7 +209,9 @@ export class VisionEngine {
     }
     if (this.options.onFaceCount) return;
     if (this.frame % 2 === 0 && now >= this.nextPose) {
-      const out = this.models.pose.detectForVideo(this.video, now);
+      const out = runWithQuietMediaPipeInfo(() =>
+        this.models.pose.detectForVideo(this.video, now),
+      );
       frame.pose = this.extractor.pose(
         out.landmarks[0] ?? [],
         ratio,
@@ -206,7 +226,9 @@ export class VisionEngine {
       this.tier !== "severe" &&
       now >= this.nextHand
     ) {
-      const out = this.models.hand.detectForVideo(this.video, now);
+      const out = runWithQuietMediaPipeInfo(() =>
+        this.models.hand.detectForVideo(this.video, now),
+      );
       const hands = out.landmarks.map((points, i) => ({
         points,
         side:

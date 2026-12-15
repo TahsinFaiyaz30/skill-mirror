@@ -1,8 +1,8 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Star } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Eye, Star } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { errorMessage, requestJSON, send } from "@/lib/utils/client";
 import { readable } from "@/lib/config/taxonomy";
@@ -80,6 +80,12 @@ function DecisionPanel({
       <div className="cluster">
         <span className="badge primary">{report.headline.recommendation}</span>
         <strong className="mono">{report.headline.overallScore} / 100</strong>
+        {(data.cohortPercentile ?? report.cohortPercentile) != null && (
+          <span className="badge">
+            Top {Math.max(1, Math.round(100 - (data.cohortPercentile ?? report.cohortPercentile ?? 0)))}% ·{" "}
+            {data.cohortPercentile ?? report.cohortPercentile}th pct
+          </span>
+        )}
       </div>
       <fieldset className="stack-sm">
         <legend>Decision</legend>
@@ -167,6 +173,8 @@ function DecisionPanel({
   );
 }
 export function CandidateReport({ id }: { id: string }) {
+  const queryClient = useQueryClient();
+  const [revealing, setRevealing] = useState(false);
   const query = useQuery({
     queryKey: ["hiring-report", id],
     queryFn: () =>
@@ -200,13 +208,60 @@ export function CandidateReport({ id }: { id: string }) {
   const next =
     sequence[sequence.findIndex((candidate) => candidate.sessionId === id) + 1]
       ?.sessionId ?? undefined;
+  const blindActive = Boolean(
+    data.blindReview?.enabled && !data.blindReview.revealed,
+  );
+  const revealIdentity = async () => {
+    setRevealing(true);
+    try {
+      await send("/api/hiring/sessions/" + id + "/review", "PUT", {
+        reveal: true,
+        decision: data.review?.decision ?? "advance",
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["hiring-report", id] }),
+        queryClient.invalidateQueries({ queryKey: ["playback", id] }),
+        queryClient.invalidateQueries({
+          queryKey: ["candidates", data.opening.id],
+        }),
+      ]);
+    } finally {
+      setRevealing(false);
+    }
+  };
   return (
     <div className="stack">
-      <div className="no-print">
+      <div className="no-print cluster between">
         <Link href={"/hiring/openings/" + data.opening.id}>
           {data.opening.title}
         </Link>
+        {data.opening.hiringSafeMode && (
+          <span className="badge accent">Hiring-Safe Compliance Mode</span>
+        )}
       </div>
+      {blindActive && (
+        <section
+          className="card cluster between no-print"
+          data-testid="blind-review-banner"
+        >
+          <div>
+            <strong>Blind-Review Mode is active</strong>
+            <p className="muted" style={{ margin: 0 }}>
+              Candidate name, email, and video playback are masked to reduce
+              unconscious bias.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="button"
+            disabled={revealing}
+            onClick={() => void revealIdentity()}
+          >
+            <Eye size={16} aria-hidden />
+            {revealing ? "Revealing…" : "Shortlist / Reveal"}
+          </button>
+        </section>
+      )}
       <div className="report-and-decision">
         <ReportView id={id} report={data.report} recruiter />
         <DecisionPanel id={id} data={data} next={next} />

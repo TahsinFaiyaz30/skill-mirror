@@ -31,7 +31,16 @@ import {
 } from "@/lib/ai/plan";
 import { enrichProjects } from "@/lib/hiring/github";
 import { voiceName } from "@/lib/ai/schemas";
-import { body, fail, json, ok, route, type Params } from "@/lib/utils/http";
+import {
+  body,
+  fail,
+  json,
+  ok,
+  paginationMeta,
+  parsePagination,
+  route,
+  type Params,
+} from "@/lib/utils/http";
 import { removePrefix } from "@/lib/supabase/storage";
 import type { SessionPublic } from "@/types/interview";
 import { defaultCalibration } from "@/lib/vision/features";
@@ -44,6 +53,15 @@ export const calibrationSchema = z.object({
     pitch0: z.number(),
     h0: z.number(),
     v0: z.number(),
+    blendshapeYaw0: z.number().optional(),
+    blendshapePitch0: z.number().optional(),
+    lookInLeft0: z.number().optional(),
+    lookOutLeft0: z.number().optional(),
+    lookInRight0: z.number().optional(),
+    lookOutRight0: z.number().optional(),
+    lookUp0: z.number().optional(),
+    lookDown0: z.number().optional(),
+    calibratedDurationMs: z.number().optional(),
   }),
   posture: z.object({
     neckRatio0: z.number(),
@@ -202,34 +220,43 @@ export const createSession = route(async (request) => {
   });
   return json({ sessionId: inserted.id }, 201);
 });
-export const listSessions = route(async () => {
+export const listSessions = route(async (request) => {
   const user = await requireUser();
-  const rows = await (
-    await db()
-  )
-    .select({
-      session: interviewSessions,
-      overallScore: reports.overallScore,
-      verdict: reports.verdict,
-    })
-    .from(interviewSessions)
-    .leftJoin(reports, eq(reports.sessionId, interviewSessions.id))
-    .where(
-      and(
-        eq(interviewSessions.userId, user.id),
-        eq(interviewSessions.kind, "practice"),
-      ),
-    )
-    .orderBy(desc(interviewSessions.createdAt));
+  const database = await db();
+  const { limit, offset } = parsePagination(request, {
+    defaultLimit: 100,
+    maxLimit: 500,
+  });
+  const where = and(
+    eq(interviewSessions.userId, user.id),
+    eq(interviewSessions.kind, "practice"),
+  );
+  const [[totalRow], rows] = await Promise.all([
+    database.select({ value: count() }).from(interviewSessions).where(where),
+    database
+      .select({
+        session: interviewSessions,
+        overallScore: reports.overallScore,
+        verdict: reports.verdict,
+      })
+      .from(interviewSessions)
+      .leftJoin(reports, eq(reports.sessionId, interviewSessions.id))
+      .where(where)
+      .orderBy(desc(interviewSessions.createdAt))
+      .limit(limit)
+      .offset(offset),
+  ]);
   return json({
     items: rows.map(({ session: s, overallScore, verdict }) => ({
       sessionId: s.id,
+      kind: s.kind,
       company: s.company,
       roleTitle: s.roleTitle,
       seniority: s.seniority,
       lengthMinutes: s.config.lengthMinutes,
       status: s.status,
       displayStatus: interrupted(s) ? "interrupted" : s.status,
+      processingError: s.processingError ?? null,
       createdAt: s.createdAt,
       durationMs:
         s.durationMs ??
@@ -239,6 +266,7 @@ export const listSessions = route(async () => {
       overallScore,
       verdict,
     })),
+    pagination: paginationMeta(Number(totalRow?.value ?? 0), limit, offset),
   });
 });
 export const getSession = route(async (_request, context: Params<"id">) =>

@@ -17,6 +17,7 @@ import type {
   PlanSummary,
 } from "@/types/interview";
 import { mockBlueprint, mockLadder } from "./mock/fixtures";
+import { getCachedBaseRubricTemplate } from "./rubricTemplates";
 import {
   blueprintResponseSchema,
   competencyKey,
@@ -165,12 +166,13 @@ async function planOutput<T>(
 }
 
 function fallbackBlueprint(s: SessionRow, cv: ParsedCV | null): PlanBlueprint {
+  const template = getCachedBaseRubricTemplate(s.roleFamily);
   const blueprint = mockBlueprint(s.config, s.roleFamily);
   const anchor = (index: number, generic: string) =>
     cv?.projects[index]?.name.trim().slice(0, 120) || generic;
   return {
     ...blueprint,
-    role_summary: `The ${s.roleTitle} interview at ${s.company} focuses on technical decisions, tradeoffs, and ownership.`,
+    role_summary: `The ${s.roleTitle} interview at ${s.company} focuses on ${template.rubricFocus[0].toLowerCase()}, tradeoffs, and ownership.`,
     behavioral: blueprint.behavioral.map((question, index) => ({
       ...question,
       cv_anchor: anchor(index, "Your experience"),

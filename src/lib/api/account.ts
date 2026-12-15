@@ -1,5 +1,7 @@
 import { and, asc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { timingSafeEqual } from "node:crypto";
+import { nanoid } from "nanoid";
+import { z } from "zod";
 import { captureFiles } from "@/lib/recording/captures";
 import { db, type Database } from "@/lib/db";
 import { authIdentity } from "@/lib/db/authSchema";
@@ -20,7 +22,7 @@ import {
   removePrefix,
 } from "@/lib/supabase/storage";
 import { localMock, serverEnv } from "@/lib/config/env";
-import { fail, json, ok, route } from "@/lib/utils/http";
+import { body, fail, json, ok, route } from "@/lib/utils/http";
 
 export async function isLastOwnerWithMembers(userId: string) {
   const membership = await getOrg(userId);
@@ -286,5 +288,57 @@ export const retention = route(async (request) => {
     recordingsDeleted: old.length,
     documentsDeleted: count,
     invitationsExpired: revoked.length,
+  });
+});
+
+const onboardingInput = z.discriminatedUnion("intent", [
+  z.object({ intent: z.literal("practice") }),
+  z.object({
+    intent: z.literal("hiring"),
+    org: z.object({
+      name: z.string().trim().min(2).max(80),
+      website: z.url({ protocol: /^https?$/ }).optional(),
+    }),
+  }),
+]);
+
+export const completeOnboarding = route(async (request) => {
+  const user = await requireUser();
+  const data = await body(request, onboardingInput);
+  const database = await db();
+  return database.transaction(async (tx) => {
+    await tx
+      .select({ id: profiles.id })
+      .from(profiles)
+      .where(eq(profiles.id, user.id))
+      .for("update");
+    let orgId: string | undefined;
+    if (data.intent === "hiring") {
+      const [member] = await tx
+        .select()
+        .from(orgMembers)
+        .where(eq(orgMembers.userId, user.id));
+      if (member) fail("BAD_REQUEST", "You already belong to an organization.");
+      const slug =
+        (data.org.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || "team") +
+        "-" +
+        nanoid(4).toLowerCase();
+      const [org] = await tx
+        .insert(organizations)
+        .values({ ...data.org, slug, createdBy: user.id })
+        .returning();
+      orgId = org.id;
+      await tx
+        .insert(orgMembers)
+        .values({ orgId, userId: user.id, role: "owner" });
+    }
+    await tx
+      .update(profiles)
+      .set({ intent: data.intent, onboardedAt: new Date() })
+      .where(eq(profiles.id, user.id));
+    return json({ ok: true, orgId });
   });
 });

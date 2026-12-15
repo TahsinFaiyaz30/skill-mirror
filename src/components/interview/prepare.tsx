@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Check } from "lucide-react";
 import { PHASE_LABELS } from "@/lib/config/taxonomy";
 import { errorMessage, send } from "@/lib/utils/client";
+import { preloadVision } from "@/lib/vision/engine";
 import { Orbit } from "@/components/common/orbit";
 import type { PlanSummary, SessionPublic } from "@/types/interview";
 const steps = [
@@ -49,6 +50,7 @@ export function Prepare({ state }: { state: SessionPublic }) {
         : false,
   });
   useEffect(() => {
+    void preloadVision().catch(() => {});
     const steps = window.setInterval(
       () => setTick((value) => Math.min(3, value + 1)),
       7500,

@@ -9,10 +9,11 @@ import {
   Monitor,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { QUICK_INTERVIEW_MINUTES } from "@/lib/config/constants";
 import { unpaidAI } from "@/lib/config/env";
+import { preloadVision } from "@/lib/vision/engine";
 import { ROLE_FAMILIES, SENIORITIES, readable } from "@/lib/config/taxonomy";
 import { errorMessage, requestJSON, send } from "@/lib/utils/client";
 import { uploadFile, type SignedUpload } from "@/lib/supabase/upload";
@@ -127,6 +128,10 @@ export function NewInterview({
   firstName?: string;
 }) {
   const router = useRouter();
+  // Parallelized pre-interview setup: warm MediaPipe WASM/model assets while the user uploads CV & fills role info.
+  useEffect(() => {
+    void preloadVision().catch(() => {});
+  }, []);
   const [state, setState] = useState<
     "idle" | "uploading" | "parsing" | "loading-sample" | "saving"
   >("idle");

@@ -13,8 +13,13 @@ import { Dialog } from "radix-ui";
 import { ArrowLeft, LoaderCircle, Mic, Repeat2, X } from "lucide-react";
 import { Brand } from "@/components/shell/brand";
 import { PHASE_LABELS } from "@/lib/config/taxonomy";
-import { errorMessage, shortTime } from "@/lib/utils/client";
+import { errorMessage, send, shortTime } from "@/lib/utils/client";
 import { pendingEndKey, TurnEngine } from "@/lib/live/turnEngine";
+import { uploader } from "@/lib/recording/uploader";
+import {
+  RECENTLY_ENDED_SESSION_KEY,
+  requestBrowserNotificationPermission,
+} from "@/lib/notifications/browser";
 import type { LiveStage } from "@/stores/liveStore";
 import type { SessionPublic } from "@/types/interview";
 
@@ -74,14 +79,45 @@ export function LiveRoom({
       new TurnEngine(
         data,
         (payload) => {
-          sessionStorage.setItem(
-            pendingEndKey(data.session.id),
-            JSON.stringify(payload),
-          );
+          const sid = data.session.id;
+          try {
+            sessionStorage.setItem(pendingEndKey(sid), JSON.stringify(payload));
+            sessionStorage.setItem(RECENTLY_ENDED_SESSION_KEY, sid);
+          } catch {
+            /* ignore storage errors */
+          }
+          void requestBrowserNotificationPermission();
           if (payload.endReason === "connection_lost") {
             setLost(true);
             setPendingNavigation(true);
-          } else router.push("/interview/" + data.session.id + "/processing");
+            return;
+          }
+          // Flush final audio chunk briefly, mark session `processing`, and redirect immediately.
+          void (async () => {
+            try {
+              await Promise.race([
+                uploader.drain(sid),
+                new Promise((resolve) => setTimeout(resolve, 1200)),
+              ]);
+            } catch {
+              /* Remaining uploads continue in background */
+            }
+            try {
+              await send(`/api/sessions/${sid}/end`, "POST", payload);
+              try {
+                sessionStorage.removeItem(pendingEndKey(sid));
+              } catch {
+                /* ignore */
+              }
+            } catch {
+              /* Dashboard / processing page can recover from pendingEndKey */
+            }
+            if (data.session.kind === "company") {
+              router.replace(`/interview/${sid}/done`);
+            } else {
+              router.replace("/dashboard");
+            }
+          })();
         },
         (error) => setError(errorMessage(error)),
       ),
@@ -437,11 +473,30 @@ export function LiveRoom({
               {lost && pendingNavigation ? (
                 <button
                   className="button"
-                  onClick={() =>
-                    router.push("/interview/" + id + "/processing")
-                  }
+                  onClick={() => {
+                    const saved = sessionStorage.getItem(pendingEndKey(id));
+                    void (async () => {
+                      if (saved) {
+                        try {
+                          await send(
+                            `/api/sessions/${id}/end`,
+                            "POST",
+                            JSON.parse(saved),
+                          );
+                          sessionStorage.removeItem(pendingEndKey(id));
+                        } catch {
+                          /* Fallback to processing recovery */
+                        }
+                      }
+                      router.replace(
+                        data.session.kind === "company"
+                          ? `/interview/${id}/done`
+                          : "/dashboard",
+                      );
+                    })();
+                  }}
                 >
-                  Continue to processing
+                  Return to dashboard
                 </button>
               ) : (
                 <button
