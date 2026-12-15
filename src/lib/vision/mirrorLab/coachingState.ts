@@ -230,16 +230,20 @@ export class CoachingStateMachine {
     }
 
     // Calm composite stability score (0-100).
+    // Absence from camera ("inactive") must NOT score 100% — penalize missing presence directly.
     let penalty = 0;
-    if (eyeState.status === "drifting") penalty += 30;
+    if (eyeState.status === "inactive") penalty += 40;
+    else if (eyeState.status === "drifting") penalty += 30;
     else if (eyeState.status === "aligned") {
       penalty += clamp((eyeState.deviationMs / this.debounceMs) * 12, 0, 12);
     }
-    if (postureState.status === "drifting") penalty += 30;
+    if (postureState.status === "inactive") penalty += 35;
+    else if (postureState.status === "drifting") penalty += 30;
     else if (postureState.status === "aligned") {
       penalty += clamp((postureState.deviationMs / this.debounceMs) * 12, 0, 12);
     }
-    if (handsState.status === "drifting") penalty += 25;
+    if (handsState.status === "inactive") penalty += 25;
+    else if (handsState.status === "drifting") penalty += 25;
     else if (handsState.status === "aligned") {
       penalty += clamp((handsState.deviationMs / this.debounceMs) * 10, 0, 10);
     }
@@ -493,26 +497,19 @@ export class DrillSessionTracker {
       this.totalActiveMs += dtMs;
       this.calmScoreWeightedSum += state.overallCalmScore * dtMs;
 
-      if (
-        state.eyeContact.status === "aligned" ||
-        state.eyeContact.status === "drifting"
-      ) {
+      // Count "inactive" (nobody visible on camera) against tracked denominator;
+      // exclude only transient "low_confidence" glare frames.
+      if (state.eyeContact.status !== "low_confidence") {
         this.eyeTrackedMs += dtMs;
         if (state.eyeContact.status === "aligned") this.eyeAlignedMs += dtMs;
       }
 
-      if (
-        state.posture.status === "aligned" ||
-        state.posture.status === "drifting"
-      ) {
+      if (state.posture.status !== "low_confidence") {
         this.postureTrackedMs += dtMs;
         if (state.posture.status === "aligned") this.postureAlignedMs += dtMs;
       }
 
-      if (
-        state.hands.status === "aligned" ||
-        state.hands.status === "drifting"
-      ) {
+      if (state.hands.status !== "low_confidence") {
         this.handsTrackedMs += dtMs;
         if (state.hands.status === "aligned") this.handsCalmMs += dtMs;
       }
@@ -537,23 +534,26 @@ export class DrillSessionTracker {
     const eyeAlignedPct =
       this.eyeTrackedMs > 0
         ? Math.round((this.eyeAlignedMs / this.eyeTrackedMs) * 100)
-        : 100;
+        : 0;
     const postureAlignedPct =
       this.postureTrackedMs > 0
         ? Math.round((this.postureAlignedMs / this.postureTrackedMs) * 100)
-        : 100;
+        : 0;
     const handsCalmPct =
       this.handsTrackedMs > 0
         ? Math.round((this.handsCalmMs / this.handsTrackedMs) * 100)
-        : 100;
+        : 0;
     const calmStabilityScore =
       this.totalActiveMs > 0
         ? Math.round(this.calmScoreWeightedSum / this.totalActiveMs)
-        : 100;
+        : 0;
 
     let summaryTip =
       "Strong, grounded presence — you are ready to take this baseline into a practice interview.";
-    if (eyeAlignedPct < 75) {
+    if (eyeAlignedPct === 0 && postureAlignedPct === 0) {
+      summaryTip =
+        "No one was detected on camera during this drill — step into frame and try again.";
+    } else if (eyeAlignedPct < 75) {
       summaryTip =
         "Try glancing back toward the camera lens at the end of each key sentence.";
     } else if (postureAlignedPct < 75) {
