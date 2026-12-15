@@ -26,6 +26,11 @@ import {
   type DashboardSession,
 } from "@/components/interview/interview-history";
 import { CompanyInvites } from "@/components/interview/company-invites";
+import {
+  ErrorBanner,
+  SkeletonList,
+  type PaginationInfo,
+} from "@/components/common/state-primitives";
 
 // Interviews that were started but not finished, and where each one resumes.
 const unfinished: Record<string, string> = {
@@ -145,14 +150,21 @@ function Summary({
   );
 }
 
+const SESSIONS_PAGE_SIZE = 25;
+
 export function ProgressView() {
+  const [sessionsOffset, setSessionsOffset] = useState(0);
   const query = useQuery({
     queryKey: ["progress"],
     queryFn: () => requestJSON<Progress>("/api/progress"),
   });
   const sessions = useQuery({
-    queryKey: ["sessions"],
-    queryFn: () => requestJSON<{ items: DashboardSession[] }>("/api/sessions"),
+    queryKey: ["sessions", sessionsOffset],
+    queryFn: () =>
+      requestJSON<{
+        items: DashboardSession[];
+        pagination?: PaginationInfo;
+      }>(`/api/sessions?limit=${SESSIONS_PAGE_SIZE}&offset=${sessionsOffset}`),
   });
   const colors = useThemeColors();
   const [hidden, setHidden] = useState<string[]>([]);
@@ -214,18 +226,12 @@ export function ProgressView() {
       <Summary sessions={sessions.data?.items ?? []} data={data} />
       <section className="stack rise rise-3" aria-label="Charts">
         {query.isPending ? (
-          <p role="status">Loading progress…</p>
+          <SkeletonList rows={3} label="Loading progress…" />
         ) : query.isError ? (
-          <div className="stack-sm">
-            <p role="alert" className="danger">
-              {errorMessage(query.error)}
-            </p>
-            <div>
-              <button className="button" onClick={() => void query.refetch()}>
-                Retry
-              </button>
-            </div>
-          </div>
+          <ErrorBanner
+            message={errorMessage(query.error)}
+            onRetry={() => void query.refetch()}
+          />
         ) : samples.length === 0 ? (
           <div className="stack-sm center empty-state">
             <h2>No progress yet</h2>
@@ -390,7 +396,10 @@ export function ProgressView() {
         <h2 id="history" style={{ margin: 0 }}>
           Interview history
         </h2>
-        <InterviewHistory sessions={sessions} />
+        <InterviewHistory
+          sessions={sessions}
+          onPageChange={setSessionsOffset}
+        />
       </section>
     </div>
   );

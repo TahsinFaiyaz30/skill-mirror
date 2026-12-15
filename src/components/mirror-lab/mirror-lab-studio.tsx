@@ -629,8 +629,8 @@ export function MirrorLabStudio({
           style={{
             padding: "11px 16px",
             gap: "12px",
-            borderColor: "rgba(148, 163, 184, 0.25)",
-            background: "rgba(15, 23, 42, 0.6)",
+            borderColor: "var(--border-strong)",
+            background: "var(--surface)",
           }}
         >
           <div className="cluster" style={{ gap: "10px" }}>
@@ -931,8 +931,8 @@ export function MirrorLabStudio({
                     style={{
                       padding: "10px 12px",
                       borderRadius: "10px",
-                      background: "rgba(15, 23, 42, 0.45)",
-                      border: "1px solid rgba(148, 163, 184, 0.14)",
+                      background: "var(--surface-2)",
+                      border: "1px solid var(--border)",
                       gap: "12px",
                     }}
                   >
@@ -1107,10 +1107,10 @@ export function MirrorLabStudio({
                       cursor: "pointer",
                       background: selected
                         ? "rgba(52, 211, 153, 0.12)"
-                        : "rgba(15, 23, 42, 0.45)",
+                        : "var(--surface-2)",
                       border: selected
                         ? "1px solid rgba(52, 211, 153, 0.45)"
-                        : "1px solid rgba(148, 163, 184, 0.16)",
+                        : "1px solid var(--border)",
                       color: "inherit",
                     }}
                   >
@@ -1138,7 +1138,8 @@ export function MirrorLabStudio({
               style={{
                 padding: "12px",
                 borderRadius: "10px",
-                background: "rgba(15, 23, 42, 0.6)",
+                background: "var(--surface-2)",
+                border: "1px solid var(--border)",
               }}
             >
               <div className="between">

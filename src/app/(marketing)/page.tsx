@@ -1,5 +1,4 @@
 import Footer01 from "@/components/ui/footer-01";
-import Image from "next/image";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import {
@@ -22,6 +21,7 @@ import {
 } from "lucide-react";
 import { Reveal } from "@/components/common/reveal";
 import { LandingAuthGuard } from "@/components/landing/auth-guard";
+import { HeroMirrorPreview } from "@/components/landing/hero-mirror-preview";
 import { Brand } from "@/components/shell/brand";
 import { authenticatedHome, getUser } from "@/lib/auth/guards";
 
@@ -168,6 +168,9 @@ export default async function Landing() {
 
   return (
     <div className="lp">
+      <a className="skip-link" href="#main-content">
+        Skip to main content
+      </a>
       <LandingAuthGuard />
       <header className="nav">
         <div className="container nav-inner">
@@ -186,22 +189,22 @@ export default async function Landing() {
         </div>
       </header>
 
-      <main>
+      <main id="main-content">
         <section className="lp-hero">
           <div className="container lp-hero-grid">
             <div className="lp-hero-copy">
               <span className="lp-eyebrow">
                 <i aria-hidden="true" />
-                For job seekers and hiring teams
+                Resumes claim skills · Live interviews prove them
               </span>
               <h1 className="lp-title">
                 Practice job interviews with an{" "}
                 <span className="lp-title-accent">AI&nbsp;interviewer</span>
               </h1>
               <p className="lp-lead">
-                Answer real interview questions out loud, on camera, for the job
-                you want. Then get a detailed report showing what went well and
-                what to improve.
+                Go beyond static resumes and bullet points. Answer adaptive
+                follow-ups out loud on camera, uncover real skill gaps, and get
+                an evidence-backed report tied to exact video moments.
               </p>
               <div className="lp-cta">
                 <Link className="button lg accent" href="/signup">
@@ -222,7 +225,7 @@ export default async function Landing() {
                 </li>
                 <li>
                   <Play size={15} aria-hidden="true" />
-                  Video clips in every report
+                  Timestamped video proof
                 </li>
                 <li>
                   <Lock size={15} aria-hidden="true" />
@@ -231,17 +234,8 @@ export default async function Landing() {
               </ul>
             </div>
 
-            {/* A candidate, the AI interviewer and a hiring manager. */}
-            <div className="lp-stage" aria-hidden="true">
-              <Image
-                className="lp-stage-photo"
-                src="/landing/interview-scene.webp"
-                alt=""
-                width={1672}
-                height={941}
-                sizes="(max-width: 1199px) 100vw, 65vw"
-                priority
-              />
+            <div className="lp-hero-visual">
+              <HeroMirrorPreview />
             </div>
           </div>
 

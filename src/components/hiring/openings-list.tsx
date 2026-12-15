@@ -1,4 +1,5 @@
 "use client";
+import { useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -12,11 +13,25 @@ import {
 import type { OpeningListRow } from "@/types/hiring";
 import { readable } from "@/lib/config/taxonomy";
 import { errorMessage, requestJSON, send, showError } from "@/lib/utils/client";
+import {
+  EmptyState,
+  ErrorBanner,
+  PaginationBar,
+  SkeletonTable,
+  type PaginationInfo,
+} from "@/components/common/state-primitives";
 import { DuplicateButton } from "./opening-wizard";
+
+const OPENINGS_PAGE_SIZE = 25;
+
 export function OpeningsList() {
+  const [offset, setOffset] = useState(0);
   const query = useQuery({
-    queryKey: ["openings"],
-    queryFn: () => requestJSON<{ items: OpeningListRow[] }>("/api/openings"),
+    queryKey: ["openings", offset],
+    queryFn: () =>
+      requestJSON<{ items: OpeningListRow[]; pagination?: PaginationInfo }>(
+        `/api/openings?limit=${OPENINGS_PAGE_SIZE}&offset=${offset}`,
+      ),
   });
   const items = query.data?.items ?? [];
   const stats = [
@@ -68,27 +83,24 @@ export function OpeningsList() {
         ))}
       </div>
       {query.isPending ? (
-        <p role="status">Loading openings…</p>
+        <SkeletonTable rows={4} cols={6} label="Loading openings…" />
       ) : query.isError ? (
-        <div className="card stack">
-          <p role="alert" className="danger">
-            {errorMessage(query.error)}
-          </p>
-          <button className="button" onClick={() => void query.refetch()}>
-            Retry
-          </button>
-        </div>
+        <ErrorBanner
+          message={errorMessage(query.error)}
+          onRetry={() => void query.refetch()}
+        />
       ) : !items.length ? (
-        <div className="card stack center empty-state">
-          <span className="empty-icon">
-            <BriefcaseBusiness size={28} aria-hidden="true" />
-          </span>
-          <h2>No openings yet</h2>
-          <p className="muted">
-            Select New opening to create your first AI interview, then share the
-            invite link with candidates.
-          </p>
-        </div>
+        <EmptyState
+          icon={<BriefcaseBusiness size={28} aria-hidden="true" />}
+          title="No openings yet"
+          description="Select New opening to create your first AI interview, then share the invite link with candidates."
+          action={
+            <Link href="/hiring/openings/new" className="button">
+              <Plus size={16} aria-hidden="true" />
+              New opening
+            </Link>
+          }
+        />
       ) : null}
       {query.isPending || query.isError || !items.length ? null : (
         <div className="card scroll">
@@ -169,6 +181,11 @@ export function OpeningsList() {
               ))}
             </tbody>
           </table>
+          <PaginationBar
+            pagination={query.data?.pagination}
+            onPageChange={setOffset}
+            itemLabel="openings"
+          />
         </div>
       )}
     </div>

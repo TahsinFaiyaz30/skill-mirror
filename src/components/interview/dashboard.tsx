@@ -24,9 +24,8 @@ export function Dashboard({
           marginBottom: "18px",
           gap: "14px",
           flexWrap: "wrap",
-          borderColor: "rgba(52, 211, 153, 0.25)",
-          background:
-            "linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(15, 23, 42, 0.45))",
+          borderColor: "var(--border-strong)",
+          background: "var(--surface)",
         }}
       >
         <div className="cluster" style={{ gap: "12px" }}>
@@ -39,8 +38,9 @@ export function Dashboard({
               width: "36px",
               height: "36px",
               borderRadius: "10px",
-              background: "rgba(52, 211, 153, 0.14)",
-              color: "#34d399",
+              background: "var(--surface-2)",
+              border: "1px solid var(--border-strong)",
+              color: "var(--success-text)",
               flexShrink: 0,
             }}
           >
@@ -51,16 +51,7 @@ export function Dashboard({
               <strong style={{ fontSize: "0.95rem" }}>
                 Mirror Lab — Presence Studio
               </strong>
-              <span
-                className="badge"
-                style={{
-                  background: "rgba(52, 211, 153, 0.14)",
-                  color: "#a7f3d0",
-                  borderColor: "rgba(52, 211, 153, 0.3)",
-                }}
-              >
-                On-device • $0 API
-              </span>
+              <span className="badge success">On-device • $0 API</span>
             </div>
             <p className="muted small" style={{ marginTop: "2px" }}>
               Warm up eye contact, posture, and calm delivery with 30–60s

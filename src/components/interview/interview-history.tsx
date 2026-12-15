@@ -1,8 +1,16 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { ArrowRight, Mic } from "lucide-react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { errorMessage, send, showError } from "@/lib/utils/client";
+import {
+  EmptyState,
+  ErrorBanner,
+  PaginationBar,
+  SkeletonList,
+  type PaginationInfo,
+} from "@/components/common/state-primitives";
 import type { SessionStatus } from "@/types/interview";
 
 export type DashboardSession = {
@@ -95,8 +103,13 @@ const date = (value: string) =>
 // Every interview with its status and the next step for it.
 export function InterviewHistory({
   sessions,
+  onPageChange,
 }: {
-  sessions: UseQueryResult<{ items: DashboardSession[] }>;
+  sessions: UseQueryResult<{
+    items: DashboardSession[];
+    pagination?: PaginationInfo;
+  }>;
+  onPageChange?: (offset: number) => void;
 }) {
   const router = useRouter();
   const items = sessions.data?.items ?? [];
@@ -113,30 +126,28 @@ export function InterviewHistory({
       showError(error);
     }
   };
-  if (sessions.isPending) return <p role="status">Loading interviews…</p>;
+  if (sessions.isPending)
+    return <SkeletonList rows={4} label="Loading interviews…" />;
   if (sessions.isError)
     return (
-      <div className="stack-sm">
-        <p role="alert" className="danger">
-          {errorMessage(sessions.error)}
-        </p>
-        <div>
-          <button
-            className="button secondary"
-            onClick={() => void sessions.refetch()}
-          >
-            Retry
-          </button>
-        </div>
-      </div>
+      <ErrorBanner
+        message={errorMessage(sessions.error)}
+        onRetry={() => void sessions.refetch()}
+      />
     );
   if (!items.length)
     return (
-      <p className="muted">
-        No interviews yet. Start one from the{" "}
-        <Link href="/dashboard">Interview Studio</Link>; it will be listed here with
-        its report.
-      </p>
+      <EmptyState
+        icon={<Mic size={24} aria-hidden="true" />}
+        title="No interviews yet"
+        description="Start a practice interview from Interview Studio and your scored reports and video moments will appear here."
+        action={
+          <Link className="button" href="/dashboard">
+            Start practicing
+            <ArrowRight size={16} aria-hidden="true" />
+          </Link>
+        }
+      />
     );
   return (
     <div className="scroll">
@@ -214,6 +225,13 @@ export function InterviewHistory({
           })}
         </tbody>
       </table>
+      {onPageChange && (
+        <PaginationBar
+          pagination={sessions.data?.pagination}
+          onPageChange={onPageChange}
+          itemLabel="interviews"
+        />
+      )}
     </div>
   );
 }

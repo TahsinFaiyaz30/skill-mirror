@@ -2817,16 +2817,22 @@ details summary {
 .lp-hero-grid {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 500px);
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
   align-items: center;
-  min-height: 600px;
+  gap: 48px;
+  padding-bottom: 48px;
+  min-height: 540px;
 }
 .lp-hero-copy {
   position: relative;
   z-index: 1;
   display: grid;
-  gap: 26px;
-  padding-bottom: 40px;
+  gap: 24px;
+}
+.lp-hero-visual {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
 }
 .lp-eyebrow {
   display: inline-flex;
@@ -6049,4 +6055,292 @@ html:not(.dark) .tile-tag.improve {
   article {
     break-inside: avoid-page;
   }
+}
+
+
+/* ==========================================================================
+   SkillMirror Frontend Polish — Skip Link, Interactive Hero Proof Card &
+   Standardized Loading / Error / Pagination Primitives
+   ========================================================================== */
+
+.skip-link {
+  position: fixed;
+  top: -120px;
+  left: 16px;
+  z-index: 1000;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--orange);
+  color: var(--graphite);
+  font-weight: 700;
+  font-size: 14px;
+  text-decoration: none;
+  box-shadow: var(--shadow);
+  transition: top 140ms var(--ease-out);
+}
+.skip-link:focus {
+  top: 14px;
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+/* Interactive Claim-vs-Proof Hero Card */
+.hero-mirror {
+  border-radius: 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+.hero-mirror-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.hero-mirror-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--foreground);
+}
+.hero-mirror-title svg {
+  color: var(--accent-text);
+}
+.hero-mirror-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  white-space: nowrap;
+}
+.hero-mirror-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 55%, var(--surface));
+}
+.hero-mirror-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
+}
+.hero-mirror-tab:hover {
+  color: var(--foreground);
+  background: var(--hover);
+}
+.hero-mirror-tab.is-active {
+  background: var(--surface-2);
+  color: var(--foreground);
+  border-color: var(--border-strong);
+}
+.hero-mirror-tab:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: 2px;
+}
+.hero-mirror-body {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+.hero-mirror-panel {
+  border-radius: 11px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+}
+.hero-mirror-panel.is-claim {
+  background: color-mix(in srgb, var(--background) 60%, var(--surface));
+}
+.hero-mirror-panel.is-probe {
+  background: var(--surface-2);
+  border-color: color-mix(in srgb, var(--orange) 42%, var(--border));
+}
+.hero-mirror-panel p {
+  margin-top: 6px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--soft);
+}
+.hero-mirror-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.hero-mirror-label.is-good {
+  color: var(--success-text);
+}
+.hero-mirror-label.is-warn {
+  color: var(--warning-text);
+}
+.hero-mirror-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.hero-mirror-proof,
+.hero-mirror-gap {
+  border-radius: 11px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.hero-mirror-proof {
+  border-color: color-mix(in srgb, var(--success) 32%, var(--border));
+}
+.hero-mirror-gap {
+  border-color: color-mix(in srgb, var(--warning) 35%, var(--border));
+}
+.hero-mirror-proof-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hero-mirror-proof-top strong {
+  font-size: 12.5px;
+  color: var(--foreground);
+}
+.hero-mirror-proof p,
+.hero-mirror-gap p {
+  margin-top: 7px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--muted);
+}
+.hero-mirror-clip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--graphite);
+  background: var(--orange);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.hero-mirror-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.hero-mirror-metrics dt {
+  font-size: 11px;
+  color: var(--faint);
+  font-weight: 600;
+}
+.hero-mirror-metrics dd {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--foreground);
+}
+.hero-mirror-metrics dd.is-good {
+  color: var(--success-text);
+}
+.hero-mirror-metrics dd.is-warn {
+  color: var(--warning-text);
+}
+.hero-mirror-foot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 65%, var(--surface));
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@media (max-width: 1024px) {
+  .lp-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    gap: 28px;
+    padding-bottom: 36px;
+  }
+}
+@media (max-width: 600px) {
+  .hero-mirror-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hero-mirror-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lp-roles {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .lp-roles li + li {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+/* Standardized Data-State Primitives */
+@keyframes sm-shimmer {
+  0% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0.45;
+  }
+}
+.state-skeleton-block {
+  border-radius: 8px;
+  background: var(--surface-3);
+  animation: sm-shimmer 1.5s ease-in-out infinite;
+}
+.state-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+}
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--muted);
 }

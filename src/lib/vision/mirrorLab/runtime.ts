@@ -1,4 +1,8 @@
 import { clamp } from "@/lib/utils/math";
+import {
+  runAsyncWithQuietMediaPipeInfo,
+  runWithQuietMediaPipeInfo,
+} from "../mediapipeLogs";
 import { LEFT_IRIS_INDEX, RIGHT_IRIS_INDEX } from "./gaze";
 import { POSE_INDEX } from "./posture";
 import type {
@@ -136,25 +140,29 @@ export async function loadDualLandmarkers(
   ): Promise<LandmarkerBundle> => {
     let face: FaceLandmarkerLike | null = null;
     try {
-      face = await createFace!(fileset, {
-        baseOptions: {
-          modelAssetPath: options.faceModelPath,
-          delegate,
-        },
-        runningMode: "VIDEO",
-        numFaces: 1,
-        outputFaceBlendshapes: true,
-        outputFacialTransformationMatrixes: true,
-      });
+      face = await runAsyncWithQuietMediaPipeInfo(() =>
+        createFace!(fileset, {
+          baseOptions: {
+            modelAssetPath: options.faceModelPath,
+            delegate,
+          },
+          runningMode: "VIDEO",
+          numFaces: 1,
+          outputFaceBlendshapes: true,
+          outputFacialTransformationMatrixes: true,
+        }),
+      );
 
-      const pose = await createPose!(fileset, {
-        baseOptions: {
-          modelAssetPath: options.poseModelPath,
-          delegate,
-        },
-        runningMode: "VIDEO",
-        numPoses: 1,
-      });
+      const pose = await runAsyncWithQuietMediaPipeInfo(() =>
+        createPose!(fileset, {
+          baseOptions: {
+            modelAssetPath: options.poseModelPath,
+            delegate,
+          },
+          runningMode: "VIDEO",
+          numPoses: 1,
+        }),
+      );
 
       return { face, pose, delegate };
     } catch (err) {
@@ -563,8 +571,10 @@ export class MirrorLabRuntime {
     }
 
     // Always pass the unmirrored HTMLVideoElement into MediaPipe with strictly monotonic timestamps.
-    const faceResult = bundle.face.detectForVideo(video, monotonicTs);
-    const poseResult = bundle.pose.detectForVideo(video, monotonicTs);
+    const { faceResult, poseResult } = runWithQuietMediaPipeInfo(() => ({
+      faceResult: bundle.face.detectForVideo(video, monotonicTs),
+      poseResult: bundle.pose.detectForVideo(video, monotonicTs),
+    }));
 
     let face: RawFaceFrame | null = null;
     const facePts = faceResult.faceLandmarks?.[0];

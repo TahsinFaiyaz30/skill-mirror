@@ -14,6 +14,7 @@ import {
   type PoseLandmarkerLike,
   type RuntimeTelemetry,
 } from "@/lib/vision/mirrorLab";
+import { runWithQuietMediaPipeInfo } from "@/lib/vision/mediapipeLogs";
 
 function makeFakeDoc(initiallyHidden = false) {
   let hidden = initiallyHidden;
@@ -248,5 +249,26 @@ describe("Mirror Lab Phase 2 — Dual Landmarker Loader & Runtime", () => {
     expect(driftGaze.offCamera).toBe(true);
 
     runtime.stop();
+  });
+
+  it("reroutes benign TFLite XNNPACK INFO logs away from console.error while preserving real errors", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    try {
+      runWithQuietMediaPipeInfo(() => {
+        console.error("INFO: Created TensorFlow Lite XNNPACK delegate for CPU.");
+        console.error("Real unexpected error");
+      });
+
+      expect(infoSpy).toHaveBeenCalledWith(
+        "INFO: Created TensorFlow Lite XNNPACK delegate for CPU.",
+      );
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy).toHaveBeenCalledWith("Real unexpected error");
+    } finally {
+      errSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
   });
 });
