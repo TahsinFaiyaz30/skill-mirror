@@ -28,24 +28,45 @@ test("landing page hides top section anchor links and renders the hero", async (
   await expect(nav.getByRole("link", { name: "Log in" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Sign up" })).toBeVisible();
 
-  // Verify card-free animated Optical Mirror hero scrubber tabs & zero desktop/mobile overflow.
-  const signalsTab = page.getByRole("tab", { name: /Green & red cues/ });
-  await expect(signalsTab).toBeVisible();
-  await signalsTab.click();
-  await expect(signalsTab).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByText("Good posture · +5")).toBeVisible();
-  await expect(page.getByText("Eyes moving fast · −5")).toBeVisible();
+  // Verify split-reflection hero callouts exist without overlap across desktop, tablet, and mobile viewports.
+  const eyeCallout = page.getByTestId("hero-callout-eye");
+  const voiceCallout = page.getByTestId("hero-callout-voice");
+  const replayCallout = page.getByTestId("hero-callout-replay");
+  await expect(eyeCallout).toBeVisible();
+  await expect(voiceCallout).toBeVisible();
+  await expect(replayCallout).toBeVisible();
 
-  const desktopOverflow = await page.evaluate(
-    () => document.documentElement.scrollWidth > window.innerWidth,
-  );
-  expect(desktopOverflow).toBe(false);
+  const checkNoOverlapAndNoOverflow = async (width: number, height: number) => {
+    await page.setViewportSize({ width, height });
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    );
+    expect(overflow, `horizontal overflow at ${width}x${height}`).toBe(false);
 
-  await page.setViewportSize({ width: 375, height: 812 });
-  const mobileOverflow = await page.evaluate(
-    () => document.documentElement.scrollWidth > window.innerWidth,
-  );
-  expect(mobileOverflow).toBe(false);
+    const boxes = await Promise.all([
+      eyeCallout.locator(".hero-pill").boundingBox(),
+      voiceCallout.locator(".hero-pill").boundingBox(),
+      replayCallout.locator(".hero-replay-pill").boundingBox(),
+    ]);
+    for (let i = 0; i < boxes.length; i++) {
+      expect(boxes[i]).not.toBeNull();
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i]!;
+        const b = boxes[j]!;
+        const overlaps =
+          a.x < b.x + b.width &&
+          a.x + a.width > b.x &&
+          a.y < b.y + b.height &&
+          a.y + a.height > b.y;
+        expect(overlaps, `callouts ${i} and ${j} overlap at ${width}x${height}`).toBe(false);
+      }
+    }
+  };
+
+  await checkNoOverlapAndNoOverflow(1440, 900);
+  await checkNoOverlapAndNoOverflow(1024, 768);
+  await checkNoOverlapAndNoOverflow(768, 1024);
+  await checkNoOverlapAndNoOverflow(375, 812);
 
   expect(errors).toEqual([]);
 });

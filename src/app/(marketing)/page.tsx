@@ -195,16 +195,16 @@ export default async function Landing() {
             <div className="lp-hero-copy">
               <span className="lp-eyebrow">
                 <i aria-hidden="true" />
-                Walk into your next interview calm &amp; prepared
+                For job seekers and hiring teams
               </span>
               <h1 className="lp-title">
                 Practice job interviews with an{" "}
                 <span className="lp-title-accent">AI&nbsp;interviewer</span>
               </h1>
               <p className="lp-lead">
-                Answer real interview questions out loud on camera. Get clear
-                green-and-red feedback on your posture, eye contact, and answers
-                — so you know exactly what to improve before the real day.
+                Answer real interview questions out loud, on camera, for the job
+                you want. Then get a detailed report showing what went well and
+                what to improve.
               </p>
               <div className="lp-cta">
                 <Link className="button lg accent" href="/signup">
@@ -221,11 +221,11 @@ export default async function Landing() {
               <ul className="lp-chips">
                 <li>
                   <Clock size={15} aria-hidden="true" />
-                  10 or 20 minutes
+                  From 2 to 20 minutes
                 </li>
                 <li>
-                  <Eye size={15} aria-hidden="true" />
-                  Live posture &amp; eye feedback
+                  <Play size={15} aria-hidden="true" />
+                  Video clips in every report
                 </li>
                 <li>
                   <Lock size={15} aria-hidden="true" />

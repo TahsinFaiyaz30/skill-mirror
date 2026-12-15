@@ -54,7 +54,7 @@ const INITIAL_COACHING: CoachingState = {
   eyeContact: { status: "inactive", deviationMs: 0, recoveryMs: 0, hint: null },
   posture: { status: "inactive", deviationMs: 0, recoveryMs: 0, hint: null },
   hands: { status: "inactive", deviationMs: 0, recoveryMs: 0, hint: null },
-  overallCalmScore: 100,
+  overallCalmScore: 0,
 };
 
 const INITIAL_POINTS: PresencePointsSnapshot = {
